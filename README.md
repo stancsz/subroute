@@ -79,3 +79,8 @@ Subroute gives coding clients one local LiteLLM endpoint. It maintains Codex and
 - **Evidence before guarantees:** no controlled performance, cost, reliability, or security evaluation is claimed.
 
 [Unpublished research draft (PDF)](paper/main.pdf) · [LaTeX source](paper/main.tex). Not submitted to arXiv; no identifier is claimed.
+### Exact model IDs and metering
+
+Clients on the loopback gateway can select `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.2-astra` directly from `/v1/models`. Set reasoning effort in the client's normal request. The public response preserves the model name the client requested.
+
+For a locally metered run, add an `X-Subroute-Receipt` header containing 32 lowercase hexadecimal characters. The gateway emits a `SUBROUTE_RECEIPT` record in its local log when the native Responses provider returns a terminal event. Match the header value with the record's `tag` to verify provider model, effort, response ID, output ceiling and token accounting across Responses, Chat and Messages clients. An interruption can leave a request without a terminal record.

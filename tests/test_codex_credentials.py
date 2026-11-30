@@ -273,3 +273,25 @@ def test_codex_responses_lite_header_is_limited_to_additional_tools(monkeypatch,
     )
 
     assert CODEX_RESPONSES_LITE_HEADER not in updated["extra_headers"]
+def test_opt_in_native_receipt_is_request_scoped_and_omits_content(caplog):
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from subroute.plugins.codex_credentials import select_receipt_tag
+
+    response = Mock()
+    response.model_dump.return_value = {
+        "id": "resp_native", "model": "gpt-6.2-astra", "reasoning": {"effort": "high", "summary": "private"},
+        "usage": {"input_tokens": 12, "output_tokens": 9, "total_tokens": 21, "attribution": {"private": True}},
+        "status": "completed",
+    }
+    chunk = SimpleNamespace(type="response.completed", response=response)
+    hook = codex_credential_refresher.async_post_call_streaming_deployment_hook
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        select_receipt_tag({"proxy_server_request": {"headers": {"X-Subroute-Receipt": "a" * 32}}})
+        asyncio.run(hook({}, chunk, None))
+        select_receipt_tag({})
+        asyncio.run(hook({}, chunk, None))
+    records = [r.getMessage() for r in caplog.records if "SUBROUTE_RECEIPT" in r.getMessage()]
+    assert len(records) == 1 and '"effort":"high"' in records[0]
+    assert "private" not in records[0] and "attribution" not in records[0]

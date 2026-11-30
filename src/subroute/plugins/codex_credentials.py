@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +17,34 @@ from subroute.handlers.codex_messages import normalize_messages
 
 
 CODEX_API_BASE = "https://chatgpt.com/backend-api/codex"
+_receipt_tag = ContextVar("subroute_receipt_tag", default=None)
+
+
+def select_receipt_tag(data: dict) -> None:
+    """Associate an explicitly requested receipt with this asynchronous request only."""
+    request = data.get("proxy_server_request") or {}
+    headers = request.get("headers") or {}
+    tag = next((v for k, v in headers.items() if k.lower() == "x-subroute-receipt"), None)
+    _receipt_tag.set(tag if isinstance(tag, str) and re.fullmatch(r"[a-f0-9]{32}", tag) else None)
+
+
+def terminal_receipt(chunk):
+    """Extract only native provider fields, before the public compatibility bridge rewrites them."""
+    if getattr(chunk, "type", None) not in {"response.completed", "response.incomplete", "response.failed"}:
+        return None
+    response = getattr(chunk, "response", None)
+    if response is None:
+        return None
+    details = response.model_dump(include={"id", "model", "reasoning", "usage", "status", "max_output_tokens"},
+                                  exclude_none=True)
+    reasoning = details.pop("reasoning", {}) or {}
+    details["effort"] = reasoning.get("effort")
+    usage = details.get("usage") or {}
+    details["usage"] = {k: usage[k] for k in ("input_tokens", "input_tokens_details", "output_tokens",
+                                             "output_tokens_details", "total_tokens") if k in usage}
+    return details
+
+
 CODEX_RESPONSES_LITE_HEADER = "x-openai-internal-codex-responses-lite"
 # Internal-only metadata key for the streaming-only Codex Responses backend.
 _CODEX_STREAMING_MODEL = "subroute-codex-responses-stream"
@@ -52,6 +83,15 @@ def read_codex_credentials() -> tuple[str, str]:
 
 
 class CodexCredentialRefresher(CustomLogger):
+    async def async_post_call_streaming_deployment_hook(self, request_data, response_chunk, call_type):
+        tag = _receipt_tag.get()
+        if tag:
+            receipt = terminal_receipt(response_chunk)
+            if receipt is not None:
+                logging.getLogger("uvicorn.error").info("SUBROUTE_RECEIPT %s", json.dumps(
+                    {"tag": tag, **receipt}, separators=(",", ":")))
+        return None
+
     async def async_pre_call_deployment_hook(
         self, kwargs: dict[str, Any], call_type: Any
     ) -> dict[str, Any] | None:

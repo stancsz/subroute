@@ -438,6 +438,8 @@ class DynamicRoutingPlugin(CustomLogger):
             if any(isinstance(tool, dict) and tool.get("type") == ANTHROPIC_ADVISOR_TOOL_TYPE
                    for tool in data.get("tools") or []):
                 raise HTTPException(status_code=400, detail="The Advisor tool has been retired.")
+        from subroute.plugins.codex_credentials import select_receipt_tag
+        select_receipt_tag(data)
         original_requested_model = data.get("model")
         if isinstance(original_requested_model, str) and original_requested_model.startswith(("catalog-openai/", "catalog-antigravity/")) and original_requested_model not in self.control_plane.allowed_models:
             raise HTTPException(status_code=404, detail="model is not in the refreshed provider catalog")
