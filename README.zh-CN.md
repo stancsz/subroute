@@ -30,32 +30,25 @@ flowchart TB
 
 ## 用 Spot Advisor 比较两个模型
 
-研究智能体可以通过两个精确模型 ID 运行同一个冻结诊断，保持推理强度一致，并为每次模型调用读取一条由网关生成的路由回执，省去人工对照客户端与网关日志。回执包括请求和返回的模型 ID、供应商路由、响应 ID、结束状态、延迟、可用时的用量，以及重试/回退结果。回执表不会保存提示词和工具参数。
+研究智能体可以通过两个精确模型 ID 以相同推理强度运行同一个冻结诊断，再把每次调用与一条由网关生成的路由回执对应起来，省去人工对照客户端与网关日志。回执包括请求和返回的模型 ID、供应商路由、响应 ID、结束状态、延迟、可用时的用量，以及重试/回退结果。回执表不会保存提示词和工具参数。
 
-**Caller and request（调用方与请求）：** Spot Advisor 编程智能体通过本机 Subroute staging 对 `pilot-zero-capacity` 诊断分别使用 `gpt-6-luna` 和 `gpt-6.2-astra` 修复一次，两者均使用 medium 推理强度。
+**Caller and request（调用方与请求）：** Spot Advisor 编程智能体通过 Subroute staging 对冻结的 `pilot-numeric-sort` 诊断分别使用 `gpt-6-luna` 和 `gpt-6.2-astra` 完成一次，两者均使用 medium 推理强度。
 
-**Invocation（调用）：** 在 Subroute 仓库根目录运行。请先启动监听 4005 端口的 staging，并在环境变量中设置 `EXPERTS_API_KEY`：
+**Invocation（调用）：** 在 Subroute 仓库根目录运行。请先启动监听 4005 端口的 staging，确认两个精确模型 ID 出现在模型列表中，并在环境变量中设置 `EXPERTS_API_KEY`：
 
 ```powershell
-$env:SPOT_ADVISOR_TRANSPORT = "subroute"
-$env:EXPERTS_BASE_URL = "http://127.0.0.1:4005/v1"
-$run = Join-Path (Resolve-Path ..\spot-advisor).Path "eval/runs/subroute-pilot-$(Get-Date -Format yyyyMMdd-HHmmss)"
-uv run python scripts/probe_models.py --url http://127.0.0.1:4005 --output "$run/model-probes.json" --model gpt-6-luna --responses-capabilities --verify-unknown-rejected
-if ($LASTEXITCODE -ne 0) { throw "模型探测失败；停止并检查 model-probes.json。" }
-Push-Location ..\spot-advisor
+$advisor = (Resolve-Path ..\spot-advisor).Path
+$run = Join-Path $advisor "eval/runs/subroute-numeric-sort-$(Get-Date -Format yyyyMMdd-HHmmss)"
+Push-Location $advisor
 try {
-    python -B eval/run.py --stage pilot --suite diagnostic --case pilot-zero-capacity --output $run --transport subroute --base-url http://127.0.0.1:4005/v1 --models gpt-6-luna,gpt-6.2-astra --effort medium
-    if ($LASTEXITCODE -ne 0) { throw "诊断实验失败；停止并保留本次运行。" }
-    python -B eval/checkpoint_pilot.py --output "$run/checkpoint" --case pilot-zero-capacity --subroute-smoke --base-url http://127.0.0.1:4005/v1
-    if ($LASTEXITCODE -ne 0) { throw "checkpoint 冒烟失败；停止并保留本次运行。" }
-    python -B eval/visual22.py --output "$run/visual" --subroute-smoke --model gpt-6.2-astra --base-url http://127.0.0.1:4005/v1
-    if ($LASTEXITCODE -ne 0) { throw "视觉冒烟失败；停止并保留本次运行。" }
+    python -B eval/run.py --stage pilot --suite diagnostic --case pilot-numeric-sort --seed 20261120 --output $run --transport subroute --base-url http://127.0.0.1:4005/v1 --models gpt-6-luna,gpt-6.2-astra --effort medium
+    if ($LASTEXITCODE -ne 0) { throw "实验失败；保留本次运行。" }
     python -B ..\subroute\scripts\check_experiment_receipts.py --run $run --gateway http://127.0.0.1:4005
-    if ($LASTEXITCODE -ne 0) { throw "回执检查失败；不要重发模型请求。" }
+    if ($LASTEXITCODE -ne 0) { throw "回执核对失败；不要重发模型请求。" }
 } finally { Pop-Location }
 ```
 
-**Expected result（预期结果）：** 运行目录中有两份独立评分的 `model.patch`、执行日志、一次 checkpoint 续跑、一次视觉标记结果，以及记录 Luna 四次探测调用的 `probe-attempts.jsonl`。探测报告记录文本、工具续轮和图片输入检查，以及拒绝未列出 ID 的负向控制。模型响应总预算最多为 19 次：每个诊断模型臂最多 5 次、每臂最多 1 次顾问咨询、checkpoint 两次、图片一次、所选模型的探测四次。回执检查器写出 `receipt-check.json`；只有在结果为 `status: pass` 且 `joined_count` 等于 `dispatch_count` 时才接受本次运行。这只能证明传输和回执链路，不代表哪个模型更好。实际操作时间、人工检查频率、介入次数和智能体无交接完成率仍未测量。
+**Expected result（预期结果）：** 运行目录中会有两个模型臂的 `result.json`，路径分别为 `pilot-numeric-sort/spot_advisor/` 和 `pilot-numeric-sort/astra_only/`，另有 `receipt-check.json`。两个结果都应为 `accepted: true` 和 `verdict: passed`。回执核对结果应为 `status: pass`，且 `joined_count` 等于 `dispatch_count`；每次已完成调用的请求模型 ID 和响应 ID 都必须匹配，并且没有重试或回退。这只能证明传输与归因链路，不代表哪个模型更好。实际操作时间、人工检查频率、介入次数和智能体无交接完成率仍未测量。
 
 **Next capability（下一项能力）：** 对刚刷新的精确模型 ID 运行 `scripts/probe_models.py --responses-capabilities`，验证 Responses 工具续轮和合成图片输入。只有在每个选定模型的两项检查及独立回执核对全部通过后，才扩大实验。
 

@@ -115,23 +115,23 @@ def check(run: Path, gateway: str, *, api_key: str | None = None, timeout: float
                 item["checks"].append("invalid_latency")
             if receipt.get("retry_count") != 0 or receipt.get("fallback_used") is not False:
                 item["checks"].append("retry_or_fallback_unresolved")
-            client = next((row for row in grouped[call_id] if _is_finished(row)), {})
-            status = client.get("status")
+            finished_row = next((row for row in grouped[call_id] if _is_finished(row)), {})
+            status = finished_row.get("status")
             terminal = receipt.get("terminal_status")
             if status in {"completed", "ok"}:
                 if terminal != "completed":
                     item["checks"].append("terminal_status_mismatch")
-                if not isinstance(client.get("request_id"), str) or not client["request_id"]:
+                if not isinstance(finished_row.get("request_id"), str) or not finished_row["request_id"]:
                     item["checks"].append("missing_client_response_id")
                 if receipt.get("response_model") != item["requested_model"]:
                     item["checks"].append("response_model_mismatch")
-                if client.get("model") != item["requested_model"]:
+                if finished_row.get("model") != item["requested_model"]:
                     item["checks"].append("client_model_mismatch")
             elif terminal not in {"failed", "incomplete"}:
                 item["checks"].append("missing_failure_terminal")
             elif terminal == "failed" and not isinstance(receipt.get("error_class"), str):
                 item["checks"].append("missing_error_class")
-            if client.get("request_id") and receipt.get("response_id") != client["request_id"]:
+            if finished_row.get("request_id") and receipt.get("response_id") != finished_row["request_id"]:
                 item["checks"].append("response_id_mismatch")
             item["status"] = "pass" if not item["checks"] else "fail"
 
