@@ -1,86 +1,99 @@
-<p align="center"><img src="site/assets/subroute-mark.svg" alt="Subroute: one local gateway with explicit model paths" width="420"></p>
+<p align="center"><img src="site/assets/subroute-mark.svg" alt="Subroute local model gateway" width="420"></p>
 
 # Subroute
 
-[Official site](https://stancsz.github.io/subroute/) · [Market position and maturity](docs/market-position.md) · [Unpublished research draft (PDF)](paper/main.pdf) · [LaTeX source](paper/main.tex) · [Product and research values](#product-and-research-values)
+[简体中文](README.zh-CN.md) · [Market position and maturity](docs/market-position.md) · [Optional client tools](clients/README.md)
 
-Subroute gives coding clients one local LiteLLM endpoint. Use `default` to
-follow the model selected at [the route desk](http://127.0.0.1:4000/control).
-An explicit model name uses its configured LiteLLM route.
+An earlier Subroute selector showed `gpt-6-luna (catalog-openai/gpt-6-luna)`; a research record using that gateway-made name could not be matched directly to the provider catalog. Subroute gives developers and researchers one local endpoint that selects by exact provider IDs, keeps its model directory deduplicated, and checks what each route returns.
 
-Subroute maintains Codex and Antigravity subscription adapters. Configure
-OpenAI, Gemini, and other API routes through LiteLLM's `model_list`.
+## The problem Subroute solves
 
-## Start the gateway
+A model comparison is only useful when its record identifies the model that ran. Gateway aliases, duplicate listings, and rewritten response names make results hard to compare across clients and rerun later. Configuring subscriptions and API providers separately in every coding client adds another source of drift.
 
-```powershell
-docker compose up -d --build
+Subroute puts those routes behind one local LiteLLM gateway. It exposes the provider's exact model ID in the selector and `GET /v1/models`, keeps reasoning effort separate from the model name, and preserves the provider-reported response model ID when one is available. Provider discovery and one-request probes help distinguish a listed model from a route that actually answered.
+
+## How it works
+
+```mermaid
+flowchart LR
+    client["Coding client or research script"] -->|"model = gpt-6-luna"| gateway["Subroute on localhost"]
+    gateway -->|"exact provider ID"| provider["Subscription, API, or local model"]
+    provider -->|"response model ID, result, or error"| gateway
+    gateway -->|"request and outcome"| record["Probe report"]
 ```
 
-The default stack runs the gateway and PostgreSQL. Start the Antigravity
-subscription bridge when a route needs it.
+- **Exact identity:** select the same ID the provider lists. Do not encode reasoning effort or speed in a generated model name.
+- **One endpoint:** use Chat Completions, Responses, and Anthropic Messages from compatible clients.
+- **A useful directory:** refresh provider inventories, sort and deduplicate IDs, and reject ambiguous ownership.
+- **Evidence for each route:** probe a selected ID and record its status, response ID, and provider error without saving generated answer text.
+- **Visible routing choices:** `default` follows the saved selection; `auto` uses the configured fallback chain. Use an explicit model ID for a controlled comparison.
+
+## Start a local gateway
+
+Prerequisites: Docker Compose v2 and provider credentials for the routes you intend to use. Codex subscription discovery uses `~/.codex/auth.json`. Other API models use the credentials configured in your Compose environment. Antigravity's subscription bridge is optional. The default listener binds to `127.0.0.1`; keep it on the local host.
+
+From the repository root:
 
 ```powershell
-docker compose --profile antigravity up -d antigravity
+docker compose up -d --build gateway
+
+Invoke-RestMethod http://127.0.0.1:4000/health/readiness
 ```
 
-Codex uses the mounted `~/.codex/auth.json`. Use `http://127.0.0.1:4000/v1`
-for OpenAI-compatible clients, or `http://127.0.0.1:4000` for Anthropic
-clients that append `/v1/messages`. The keyless listeners bind to loopback.
+A ready gateway returns `status: healthy` and `db: connected`.
 
-## Configure API models
-
-Add native LiteLLM deployments to [config/litellm.yaml](config/litellm.yaml)
-then rebuild the gateway image. Compose passes `OPENAI_API_KEY` and
-`GEMINI_API_KEY` for API routes. Add other provider variables to your
-deployment configuration. LiteLLM owns timeouts, retries, fallbacks and
-PostgreSQL spend logs. Select `auto` to use the configured cross-provider
-fallback chain.
-
-LiteLLM records attributed calls in PostgreSQL. Clients can send a key or
-an end-user ID for spend attribution and read token usage from API responses.
-
-## Start staging
+Refresh model discovery and list the exact IDs available to your account:
 
 ```powershell
-docker compose --profile staging up -d --build gateway-staging
+$catalog = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4000/api/model-catalog/refresh
+$catalog.openai.models
+
+$models = Invoke-RestMethod http://127.0.0.1:4000/v1/models
+$models.data | Select-Object -ExpandProperty id
 ```
 
-Staging listens on `4005`. The gateways share one PostgreSQL server with
-separate `litellm` and `litellm_staging` databases and routing files.
-See [the migration procedure](docs/operations/shared-postgres.md).
+Use the selector at [http://127.0.0.1:4000/control/](http://127.0.0.1:4000/control/). For OpenAI-compatible clients, set the base URL to `http://127.0.0.1:4000/v1`. Anthropic Messages clients use `http://127.0.0.1:4000` as their base URL.
 
-## Compatibility
+## Make a request with a fixed model ID
 
-LiteLLM serves Chat Completions, Responses, and Messages. Subroute retains
-the stream and schema repairs in the [client contract tests](tests/test_client_stream_contracts.py).
-The Antigravity CLI bridge buffers its output.
-Choose `codex-luna` for Codex subscription images through Images or an
-explicit hosted image tool. Send Antigravity audio to `gemini-subscription`
-with Chat Completions. Optional [client tools](clients/README.md) run
-separately from the gateway.
+Choose an ID shown by your freshly refreshed `/v1/models`. For example:
 
-Select a Codex subscription model for Codex-specific Responses tools.
+```powershell
+$body = @{
+  model = "gpt-6-luna"
+  messages = @(@{ role = "user"; content = "Reply with OK." })
+} | ConvertTo-Json -Depth 5
 
-## 简体中文
+$response = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4000/v1/chat/completions -ContentType "application/json" -Body $body
+$response.model
+```
 
-Subroute 提供一个本地模型入口。在 `/control` 切换模型，客户端用 `default`
-跟随选中的路由。Subroute 支持 Codex 和 Antigravity 订阅。API 模型在 LiteLLM
-的 `model_list` 配置。Production 与 staging 共用 PostgreSQL，各用独立数据库
-和路由状态。
+When the provider returns its model ID, the response field reports that ID. A probe of `gpt-6-luna` on 2026-11-30 returned `gpt-6-luna`. Record the selected ID and any `reasoning_effort` separately; use an explicit ID rather than `default` when a study must stay pinned to one model.
 
-## Product and research values
+## Probe model routes
 
-Subroute gives coding clients one local LiteLLM endpoint. It maintains Codex and Antigravity subscription adapters; LiteLLM owns configured API routes, fallbacks, retries, and usage reporting.
+Run a small request against one model:
 
-- **One owner per behavior:** LiteLLM handles provider protocols; the local route desk owns saved default selection.
-- **Explicit route choice:** a named model uses its configured route; the default alias follows the saved selection.
-- **State separation:** production and staging mutable state are separate; separate ports alone do not prove isolation.
-- **Evidence before guarantees:** no controlled performance, cost, reliability, or security evaluation is claimed.
+```powershell
+uv run python scripts/probe_models.py --output docs/reports/model-probes.json --model gpt-6-luna
+```
 
-[Unpublished research draft (PDF)](paper/main.pdf) · [LaTeX source](paper/main.tex). Not submitted to arXiv; no identifier is claimed.
-### Exact model IDs and metering
+The script refreshes discovery first and checks that the selector and `/v1/models` contain the same unique IDs. Repeat `--model` to limit a probe to specific models. For MiMo speech recognition and voice-clone checks, provide a short synthetic WAV with `--sample-wav`. The report records requested and returned IDs, HTTP status, a minimal output check, and provider errors. It does not store generated response text.
 
-Clients on the loopback gateway can select `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.2-astra` directly from `/v1/models`. Set reasoning effort in the client's normal request. The public response preserves the model name the client requested.
+Install `uv` to run the probe command. To use the optional Antigravity subscription adapter, start its bridge with `docker compose --profile antigravity up -d antigravity`. For a separate local staging database and route state, see [the shared PostgreSQL procedure](docs/operations/shared-postgres.md).
 
-For a locally metered run, add an `X-Subroute-Receipt` header containing 32 lowercase hexadecimal characters. The gateway emits a `SUBROUTE_RECEIPT` record in its local log when the native Responses provider returns a terminal event. Match the header value with the record's `tag` to verify provider model, effort, response ID, output ceiling and token accounting across Responses, Chat and Messages clients. An interruption can leave a request without a terminal record.
+### Observed snapshot
+
+The local probe on 2026-11-30 found 49 unique model IDs. Forty-six probes passed; three provider or bridge failures are detailed in the [full probe report](docs/reports/model-probes-2026-11-30.json). The six listed Sol/Astra IDs each returned HTTP 200 with the exact requested ID in the response; see the [follow-up probe record](docs/reports/model-probes-2026-11-30-sol-astra.json).
+
+These are route smoke checks, not model-quality, cost, performance, or independent compatibility benchmarks. For example, the report records that `mimo-v2.6-pro-ultraspeed` was rejected as unsupported, `gemini-4-carbon-high` timed out, and the Antigravity bridge declined `gpt-oss-120b-medium` after a multi-turn result. Keep these failures visible when deciding what to include in a study.
+
+## Providers and limits
+
+Subroute maintains Codex and Antigravity subscription adapters. Configure API and local providers through LiteLLM's `model_list` in [config/litellm.yaml](config/litellm.yaml). LiteLLM owns standard provider protocols, retries, fallbacks, and usage reporting. The Antigravity CLI bridge buffers output and does not provide an independent response model ID.
+
+Subroute is a single-operator, self-hosted beta. The project has not established broad compatibility across independent deployments or controlled claims about quality, cost, reliability, security, or privacy. See [market position and maturity](docs/market-position.md) for the current evidence and open validation work.
+
+## Feedback
+
+Report a reproducible issue at [GitHub Issues](https://github.com/stancsz/subroute/issues). Include the Subroute revision, endpoint, exact requested model ID, returned model ID, UTC time, and a sanitized probe row. Remove credentials, private prompts, user data, and audio before sharing logs.

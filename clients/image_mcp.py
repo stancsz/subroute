@@ -53,7 +53,7 @@ def create_server(gateway_url: str = "http://127.0.0.1:4000", api_key: str | Non
                 response = await client.post(
                     gateway_url.rstrip("/") + "/v1/images/generations",
                     headers=headers,
-                    json={"model": "codex-luna", "prompt": prompt, "n": 1,
+                    json={"model": "gpt-6-luna", "prompt": prompt, "n": 1,
                           "response_format": "b64_json", "size": "auto"},
                 )
             response.raise_for_status()

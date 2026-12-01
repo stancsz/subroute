@@ -8,9 +8,9 @@ param(
 $ErrorActionPreference = "Stop"
 $env:PYTHONUTF8 = "1"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
-$litellmExecutable = Join-Path $root ".venv\Scripts\litellm.exe"
+$python = Join-Path $root ".venv\Scripts\python.exe"
 
-if (-not (Test-Path -LiteralPath $litellmExecutable)) {
+if (-not (Test-Path -LiteralPath $python)) {
     throw "Gateway virtual environment is missing. Run .\scripts\setup.ps1 first."
 }
 
@@ -23,5 +23,6 @@ if (-not $env:DATABASE_URL) { $env:DATABASE_URL = "postgresql://litellm:litellm-
 if (-not $env:UI_USERNAME) { $env:UI_USERNAME = "admin" }
 if (-not $env:UI_PASSWORD) { $env:UI_PASSWORD = "password" }
 
-& $litellmExecutable --config (Resolve-Path $Config) --host $HostAddress --port $Port --telemetry False
+$env:PYTHONPATH = Join-Path $root "src"
+& $python -m subroute.gateway --config (Resolve-Path $Config) --host $HostAddress --port $Port --telemetry False
 exit $LASTEXITCODE

@@ -1,4 +1,4 @@
-"""On-demand subscription inventory, separate from configured inference routes."""
+"""Refresh upstream inventories and reconcile the exact IDs exposed by the gateway."""
 from __future__ import annotations
 
 import asyncio
@@ -9,25 +9,20 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from subroute.plugins.codex_credentials import read_codex_credentials
 import httpx
+from subroute.plugins.codex_credentials import read_codex_credentials
 
 _lock = asyncio.Lock()
 _snapshot: dict[str, Any] | None = None
-_MODEL_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,253}\Z")
 
 
 def catalog_path(state_path: Path) -> Path:
     return state_path.with_name(f"{state_path.stem}.catalog.json")
 
 
-def catalog_alias(provider: str, model: str) -> str:
-    if provider == "openai":
-        return f"catalog-openai/{model}"
-    if provider == "gemini":
-        # Keep Claude names out of LiteLLM's Anthropic name heuristics.
-        return f"catalog-antigravity/{model.encode('ascii').hex()}"
-    raise ValueError("invalid catalog provider")
+def empty_catalog() -> dict[str, Any]:
+    return {"openai": [], "gemini": [], "openai_current": [], "gemini_current": [], "openai_efforts": {}, "configured_current": {}, "owned_by": {}}
 
 
 def _validated_models(models: Any) -> list[str]:
@@ -43,9 +38,10 @@ class SavedEffortUnavailable(ValueError):
 
 
 class ModelInventory(list[str]):
-    def __init__(self, models: list[str], efforts: dict[str, list[str]]) -> None:
+    def __init__(self, models: list[str], efforts: dict[str, list[str]] | None = None, owners: dict[str, str] | None = None) -> None:
         super().__init__(models)
         self.efforts = efforts
+        self.owners = owners
 
 
 def _validated_efforts(value: Any, models: list[str]) -> dict[str, list[str]]:
@@ -62,13 +58,25 @@ def _validated_efforts(value: Any, models: list[str]) -> dict[str, list[str]]:
 def read_catalog(state_path: Path) -> dict[str, Any]:
     path = catalog_path(state_path)
     if not path.exists():
-        return {"openai": [], "gemini": [], "openai_current": [], "gemini_current": [], "openai_efforts": {}}
+        return empty_catalog()
     data = json.loads(path.read_text(encoding="utf-8"))
     keys = ("openai", "gemini", "openai_current", "gemini_current")
-    if not isinstance(data, dict) or not set(keys).issubset(data) or set(data) - set(keys) - {"openai_efforts"}:
+    if not isinstance(data, dict) or not set(keys).issubset(data) or set(data) - set(keys) - {"openai_efforts", "configured_current", "owned_by"}:
         raise ValueError("invalid provider catalog")
     result = {key: _validated_models(data[key]) for key in keys}
-    result["openai_efforts"] = _validated_efforts(data.get("openai_efforts", {}), result["openai"])
+    stored_efforts = data.get("openai_efforts", {})
+    if not isinstance(stored_efforts, dict):
+        raise ValueError("invalid provider reasoning efforts")
+    stored_efforts = {model: levels for model, levels in stored_efforts.items() if model in result["openai"]}
+    result["openai_efforts"] = _validated_efforts(stored_efforts, result["openai"])
+    configured = data.get("configured_current", {})
+    if not isinstance(configured, dict):
+        raise ValueError("invalid configured provider inventory")
+    result["configured_current"] = {key: _validated_models(models) for key, models in configured.items()}
+    owners = data.get("owned_by", {})
+    if not isinstance(owners, dict) or any(not isinstance(v, str) for v in owners.values()):
+        raise ValueError("invalid model owners")
+    result["owned_by"] = owners
     if any(not set(result[f"{provider}_current"]).issubset(result[provider]) for provider in ("openai", "gemini")):
         raise ValueError("current models must be registered")
     return result
@@ -134,12 +142,40 @@ async def _read(reader: Any) -> dict[str, Any]:
         models = await reader()
         result = {"state": "ready", "models": list(models)}
         if isinstance(models, ModelInventory):
-            result["reasoning_efforts"] = models.efforts
+            if models.efforts is not None:
+                result["reasoning_efforts"] = models.efforts
+            if models.owners is not None:
+                result["owned_by"] = models.owners
         return result
     except asyncio.CancelledError:
         raise
     except Exception:
         return {"state": "unavailable", "models": [], "detail": "Could not refresh models. Check the provider connection and try again."}
+
+
+def _config_value(value: str | None) -> str | None:
+    if isinstance(value, str) and value.startswith("os.environ/"):
+        return os.getenv(value.removeprefix("os.environ/"))
+    return value
+
+
+async def _configured_models(source: str, deployments: list[dict]) -> list[str]:
+    """A general API catalog verifies configured routes; it never imports the whole vendor or local registry."""
+    params = deployments[0]["litellm_params"]
+    base = _config_value(params.get("api_base")) or {"openrouter": "https://openrouter.ai/api/v1",
+                                                "minimax": "https://api.minimax.io/v1"}.get(source)
+    if not base:
+        raise ValueError("provider catalog URL is unavailable")
+    key = _config_value(params.get("api_key"))
+    headers = {"Authorization": f"Bearer {key}"} if key else None
+    configured = {item["model_name"] for item in deployments}
+    if source == "ollama":
+        base = base.rstrip("/").removesuffix("/v1") + "/v1"
+    data = await _get_json(base.rstrip("/") + "/models", timeout=12, headers=headers)
+    offered = {item["id"] for item in data["data"]}
+    owners = {item["id"]: item["owned_by"] for item in data["data"] if item["id"] in configured
+              and isinstance(item.get("owned_by"), str) and item["owned_by"]}
+    return ModelInventory(sorted(configured & offered), owners=owners)
 
 
 async def refresh_catalog() -> dict[str, Any]:
@@ -154,8 +190,9 @@ async def refresh_catalog() -> dict[str, Any]:
             if item["state"] == "ready":
                 try:
                     from subroute.plugins.dynamic_router import control_plane
+                    from litellm.proxy import proxy_server
                     control_plane.add_catalog_models(key, _validated_models(item["models"]),
-                                                     item.get("reasoning_efforts"))
+                                                     item.get("reasoning_efforts"), router=proxy_server.llm_router)
                 except SavedEffortUnavailable:
                     item["state"] = "unavailable"
                     item["models"] = []
@@ -172,5 +209,24 @@ async def refresh_catalog() -> dict[str, Any]:
                 if control_plane.catalog[f"{key}_current"]:
                     item["models"] = list(control_plane.catalog[f"{key}_current"])
                     item["state"] = "stale"
+        from subroute.plugins.dynamic_router import control_plane
+        groups = {}
+        for entry in control_plane.deployments:
+            info = entry.get("model_info") or {}
+            source = info.get("source_id")
+            # MiniMax lists text models at /v1/models; speech has its own API.
+            if source in {"openrouter", "minimax", "xiaomi-tokenplan", "ollama", "freetoken"} and info.get("mode") != "audio_speech":
+                groups.setdefault(source, []).append(entry)
+        configured = await asyncio.gather(*(_read(lambda s=s, entries=entries: _configured_models(s, entries))
+                                             for s, entries in groups.items()))
+        for source, item in zip(groups, configured, strict=True):
+            if item["state"] == "ready":
+                try:
+                    control_plane.update_configured_inventory(source, _validated_models(item["models"]), item.get("owned_by", {}))
+                except (OSError, ValueError):
+                    item.update(state="unavailable", models=[], detail="Could not save provider models.")
+            if item["state"] == "unavailable" and source in control_plane.catalog["configured_current"]:
+                item.update(state="stale", models=control_plane.catalog["configured_current"][source])
+            result[source] = item
         _snapshot = result
         return result

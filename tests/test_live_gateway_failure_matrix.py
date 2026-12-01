@@ -132,8 +132,8 @@ def _assert_live_failure(
 
 
 def test_01_gemini_subscription_target_live_success(live_gateway: LiveGateway) -> None:
-    target = os.getenv("SUBROUTE_LIVE_TARGET_MODEL", "gemini-subscription")
-    effort = os.getenv("SUBROUTE_LIVE_TARGET_EFFORT", "low")
+    target = os.getenv("SUBROUTE_LIVE_TARGET_MODEL", "gemini-3.8-flash-high")
+    effort = os.getenv("SUBROUTE_LIVE_TARGET_EFFORT")
     live_gateway.set_policy(target=target, reasoning_effort=effort)
     response = live_gateway.message(
         "default",
@@ -145,7 +145,7 @@ def test_01_gemini_subscription_target_live_success(live_gateway: LiveGateway) -
 
 
 def test_02_target_live_failure_matrix(live_gateway: LiveGateway) -> None:
-    target = os.getenv("SUBROUTE_LIVE_TARGET_MODEL", "gemini-subscription")
+    target = os.getenv("SUBROUTE_LIVE_TARGET_MODEL", "gemini-3.8-flash-high")
 
     # Unknown public model: exercise the running gateway's real route rejection,
     # without dispatching to a provider.
@@ -166,7 +166,7 @@ def test_02_target_live_failure_matrix(live_gateway: LiveGateway) -> None:
 
     # A valid Anthropic image block routed to Gemini Subscription is rejected
     # by LiteLLM's deployment capability check before provider dispatch.
-    live_gateway.set_policy(target=target, reasoning_effort="low")
+    live_gateway.set_policy(target=target)
     tiny_png = base64.b64encode(
         bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c636000020000050001a5f645400000000049454e44ae426082")
     ).decode("ascii")
@@ -198,7 +198,7 @@ def test_02_target_live_failure_matrix(live_gateway: LiveGateway) -> None:
 
 
 def test_06_codex_gpt_6_1_sol_target_live_success(live_gateway: LiveGateway) -> None:
-    live_gateway.set_policy(target="codex-gpt-6.1-sol", reasoning_effort="high")
+    live_gateway.set_policy(target="gpt-6.1-sol", reasoning_effort="high")
     response = live_gateway.message(
         "default", "Reply with exactly SUBROUTE-CODEX-6-1-SOL-OK. Do not call tools."
     )
@@ -254,8 +254,8 @@ def test_07_openrouter_buffered_and_sse_live_success(live_gateway: LiveGateway) 
 
 
 def test_08_client_disconnect_cancels_gemini_target_and_recovers(live_gateway: LiveGateway) -> None:
-    target = os.getenv("SUBROUTE_LIVE_TARGET_MODEL", "gemini-subscription")
-    live_gateway.set_policy(target=target, reasoning_effort="low")
+    target = os.getenv("SUBROUTE_LIVE_TARGET_MODEL", "gemini-3.8-flash-high")
+    live_gateway.set_policy(target=target)
 
     call_id = f"subroute-client-disconnect-{uuid.uuid4().hex}"
     request_body = json.dumps(
@@ -345,16 +345,16 @@ def test_08_client_disconnect_cancels_gemini_target_and_recovers(live_gateway: L
     )
 
 
-def test_09_all_remaining_subscription_aliases_live_success(live_gateway: LiveGateway) -> None:
+def test_09_other_subscription_models_live_success(live_gateway: LiveGateway) -> None:
     for target in (
-        "gemini-subscription-3.7-flash",
-        "gemini-subscription-3.6-flash",
-        "gemini-subscription-pro",
-        "codex-subscription",
-        "codex-astra",
-        "codex-gpt-6.1-sol",
+        "gemini-4-neon-low",
+        "gemini-4-carbon-low",
+        "gemini-4-argon-low",
+        "gpt-6-sol",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
     ):
-        effort = "low"
+        effort = "low" if target.startswith("gpt-") else None
         live_gateway.set_policy(target=target, reasoning_effort=effort)
         response = live_gateway.message(
             "default",

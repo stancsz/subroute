@@ -144,7 +144,7 @@ def _configured_proxy(
             stack.enter_context(patch.object(litellm, "callbacks", callbacks))
         litellm.utils.custom_llm_setup()
         model_list = [{
-            "model_name": "codex-luna",
+            "model_name": "gpt-6-luna",
             "litellm_params": {
                 "model": "codex-subscription/gpt-6-luna",
                 "api_base": api_base,
@@ -167,8 +167,8 @@ def _configured_proxy(
                 },
             } for model_name, target in (
                 ("default", "gpt-6-luna"),
-                ("codex-luna", "gpt-6-luna"),
-                ("codex-gpt-6.1-sol", "gpt-6.1-sol"),
+                ("gpt-6-luna", "gpt-6-luna"),
+                ("gpt-6.1-sol", "gpt-6.1-sol"),
             )]
         if provider_model_list is not None:
             model_list = provider_model_list
@@ -191,19 +191,19 @@ def _configured_proxy(
 def _request(protocol: str, stream: bool):
     if protocol == "chat":
         return "/v1/chat/completions", {
-            "model": "codex-luna",
+            "model": "gpt-6-luna",
             "messages": [{"role": "user", "content": "say hello"}],
             "stream": stream,
         }
     if protocol == "responses":
         return "/v1/responses", {
-            "model": "codex-luna",
+            "model": "gpt-6-luna",
             "input": "say hello",
             "stream": stream,
             "store": False,
         }
     return "/v1/messages", {
-        "model": "codex-luna",
+        "model": "gpt-6-luna",
         "messages": [{"role": "user", "content": "say hello"}],
         "max_tokens": 32,
         "stream": stream,
@@ -221,12 +221,12 @@ def verify_litellm_proxy_http_routes():
                 assert response.status_code == 200, (protocol, stream, response.text)
                 body = response.text
                 assert "fixture answer" in body
-                assert "codex-luna" in body
+                assert "gpt-6-luna" in body
                 if stream:
                     assert "[DONE]" in body or "response.completed" in body or "message_stop" in body
                 else:
                     parsed = response.json()
-                    assert parsed.get("model") == "codex-luna"
+                    assert parsed.get("model") == "gpt-6-luna"
 
         assert len(upstream_models) == 6
         assert set(upstream_models) == {"openai/responses/gpt-6-luna"}
@@ -245,7 +245,7 @@ def test_native_codex_responses_keeps_lite_input_and_reasoning_defaults():
     import yaml
 
     config = yaml.safe_load((Path(__file__).resolve().parents[1] / "config/litellm.yaml").read_text())
-    deployment = next(item for item in config["model_list"] if item["model_name"] == "codex-luna")
+    deployment = next(item for item in config["model_list"] if item["model_name"] == "gpt-6-luna")
     captured = []
 
     async def fake_send(self, request, **kwargs):
@@ -265,11 +265,11 @@ def test_native_codex_responses_keeps_lite_input_and_reasoning_defaults():
         with patch.object(httpx.AsyncClient, "send", fake_send):
             with _configured_proxy(credential_callback=True, provider_model_list=[deployment]) as (client, upstream_models, *rest):
                 response = client.post("/v1/responses", json={
-                    "model": "codex-luna", "input": items, "reasoning": {"effort": "high"},
+                    "model": "gpt-6-luna", "input": items, "reasoning": {"effort": "high"},
                     "store": False, "stream": True, "service_tier": "fast",
                 })
                 buffered = client.post("/v1/responses", json={
-                    "model": "codex-luna", "input": "plain request", "stream": False, "store": False,
+                    "model": "gpt-6-luna", "input": "plain request", "stream": False, "store": False,
                 })
     assert response.status_code == 200, response.text
     assert "response.completed" in response.text
@@ -303,7 +303,7 @@ def verify_codex_auth_file_reload_through_proxy(auth_file: Path):
                     "tokens": {"access_token": access_token, "account_id": account_id},
                 }), encoding="utf-8")
                 response = client.post("/v1/chat/completions", json={
-                    "model": "codex-luna",
+                    "model": "gpt-6-luna",
                     "messages": [{"role": "user", "content": "say hello"}],
                 }, headers=headers)
                 assert response.status_code == 200, response.text
@@ -330,17 +330,17 @@ def verify_default_model_uses_control_plane_policy_through_proxy(temp_dir: Path)
     config_path.write_text("""model_list:
   - model_name: default
     litellm_params: {model: openai/virtual}
-  - model_name: codex-luna
+  - model_name: gpt-6-luna
     litellm_params: {model: codex-subscription/gpt-6-luna}
-  - model_name: codex-gpt-6.1-sol
+  - model_name: gpt-6.1-sol
     litellm_params: {model: codex-subscription/gpt-6.1-sol}
-  - model_name: gemini-subscription
+  - model_name: gemini-3.8-flash-high
     model_info: {selectable: false, advisor_selectable: true}
-    litellm_params: {model: antigravity/gemini}
+    litellm_params: {model: antigravity/gemini-3.8-flash-high}
 """, encoding="utf-8")
     with patch.dict("os.environ", {
-        "ACTIVE_MODEL": "codex-luna",
-        "ADVISOR_MODEL": "gemini-subscription",
+        "ACTIVE_MODEL": "gpt-6-luna",
+        "ADVISOR_MODEL": "gemini-3.8-flash-high",
     }):
         control = RoutingControlPlane(config_path, temp_dir / "routing-state.json")
     plugin = DynamicRoutingPlugin(control)
@@ -363,7 +363,7 @@ def verify_default_model_uses_control_plane_policy_through_proxy(temp_dir: Path)
             _,
         ):
             update_response = client.post("/api/active-model", json={
-                "model": "codex-gpt-6.1-sol",
+                "model": "gpt-6.1-sol",
             })
             assert update_response.status_code == 200, update_response.text
             saved_state = update_response.json()
@@ -374,11 +374,11 @@ def verify_default_model_uses_control_plane_policy_through_proxy(temp_dir: Path)
 
     assert response.status_code == 200, response.text
     assert response.json()["choices"][0]["message"]["content"] == "fixture answer"
-    assert saved_state["active_model"] == "codex-gpt-6.1-sol"
+    assert saved_state["active_model"] == "gpt-6.1-sol"
     assert upstream_models == ["openai/responses/gpt-6.1-sol"]
     assert routed_metadata[0]["routing"] == {
         "requested_model": "default",
-        "resolved_model": "codex-gpt-6.1-sol",
+        "resolved_model": "gpt-6.1-sol",
     }
 
 
@@ -411,7 +411,7 @@ def verify_incomplete_stream_through_proxy():
 def test_messages_without_provider_usage_fails_with_a_bounded_gateway_error():
     with _configured_proxy(omit_provider_usage=True) as (client, _, _, _, _):
         response = client.post("/v1/messages", json={
-            "model": "codex-luna",
+            "model": "gpt-6-luna",
             "messages": [{"role": "user", "content": "say hello"}],
             "max_tokens": 32,
         }, headers={"anthropic-version": "2023-06-01"})
@@ -423,7 +423,7 @@ def test_messages_without_provider_usage_fails_with_a_bounded_gateway_error():
 def test_streamed_messages_do_not_emit_success_when_provider_usage_is_missing():
     with _configured_proxy(omit_provider_usage=True) as (client, _, _, _, _):
         response = client.post("/v1/messages", json={
-            "model": "codex-luna",
+            "model": "gpt-6-luna",
             "messages": [{"role": "user", "content": "say hello"}],
             "max_tokens": 32,
             "stream": True,

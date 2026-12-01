@@ -34,8 +34,7 @@ async function load() {
       group.label = model.provider;
       groups.set(model.provider, group);
     }
-    const name = model.display_name === model.model_id ? model.model_id : `${model.display_name} (${model.model_id})`;
-    groups.get(model.provider).append(new Option(name, model.model_id));
+    groups.get(model.provider).append(new Option(model.model_id, model.model_id));
   }
   modelSelect.replaceChildren(...groups.values());
   modelSelect.value = result.state.active_model;
@@ -68,12 +67,12 @@ form.addEventListener("submit", async event => {
 
 refresh.addEventListener("click", async () => {
   setBusy(true);
-  status.textContent = "Refreshing subscription models…";
+  status.textContent = "Refreshing model catalogs…";
   try {
     const result = await request("/api/model-catalog/refresh", { method: "POST" });
     await load();
-    status.textContent = Object.entries({ openai: "Codex", gemini: "Antigravity" }).map(([key, name]) =>
-      result[key]?.state === "ready" ? `${name} refreshed.` : `${name} refresh unavailable.`
+    status.textContent = Object.entries(result).map(([key, item]) =>
+      `${({openai: "Codex", gemini: "Antigravity", ollama: "Ollama", openrouter: "OpenRouter", minimax: "MiniMax", "xiaomi-tokenplan": "Xiaomi MiMo"})[key] || key}: ${item.state} (${item.models.length}).`
     ).join(" ");
   } catch (error) {
     status.textContent = `Could not refresh. ${error.message}`;

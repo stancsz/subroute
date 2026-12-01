@@ -14,16 +14,35 @@ from typing import Any
 
 import yaml
 from fastapi import HTTPException, Request
+from litellm.constants import RETURN_RAW_MODEL_NAME_METADATA_KEY
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.llms.custom_llm import CustomLLMError
 from litellm.litellm_core_utils.core_helpers import get_or_create_metadata_bucket, get_metadata_variable_name_from_kwargs
 from litellm.proxy.proxy_server import app
+from subroute.model_identity import (ProviderModel, current_model, field, install_model_directory_metadata, preserve_stream_identity,
+                                     record_provider_model, restore_provider_model)
 from subroute.ui_control import register_ui_routes
 from pydantic import BaseModel, ValidationError
 
 
 VIRTUAL_ALIASES = frozenset({"default", "auto"})
-DEFAULT_TARGET_MODEL = "codex-luna"
+DEFAULT_TARGET_MODEL = "gpt-6-luna"
+SUBSCRIPTIONS = {
+    "openai": ("openai-subscription", "OpenAI", "codex-subscription"),
+    "gemini": ("gemini-subscription", "Antigravity", "antigravity"),
+}
+# Read only when migrating previously saved state.
+LEGACY_SELECTIONS = {
+    "codex-luna": "gpt-6-luna", "codex-reserve": "gpt-6-luna",
+    "codex-gpt-6.1-terra": "gpt-6.1-terra", "minimax": "MiniMax-M3",
+    "minimax-flash-direct": "MiniMax-M3.1-Flash", "minimax-tts": "speech-2.6-hd",
+    "openrouter": "minimax/minimax-m3.1-flash", "openrouter-flash": "minimax/minimax-m3.1-flash",
+    "minimax-flash": "minimax/minimax-m3.1-flash", "freetoken": "local-model", "desktop": "qwen2.5-coder",
+    "gemini-subscription": "gemini-3.8-flash-high", "gemini-subscription-argon": "gemini-4-argon-high",
+    "gemini-subscription-3.7-flash": "gemini-3.7-flash-high", "gemini-subscription-3.6-flash": "gemini-3.6-flash-high",
+    "gemini-subscription-pro": "gemini-3.1-pro-high", "antigravity-claude-opus-5-5": "claude-opus-5-5-medium",
+    "antigravity-claude-sonnet-5-5": "claude-sonnet-5-5-medium",
+}
 FALLBACK_CALL_TYPES = frozenset({
     "completion", "acompletion", "responses", "aresponses",
     "anthropic_messages", "aanthropic_messages",
@@ -58,57 +77,9 @@ def _fallback_eligible(data: dict[str, Any], call_type: str) -> bool:
     return not contains_media(data.get("messages")) and not contains_media(data.get("input"))
 
 
-def _requested_model_name(request_data: dict[str, Any]) -> str | None:
-    # LiteLLM metadata is server-owned; top-level metadata may be client input.
-    for key in ("litellm_metadata", "metadata"):
-        metadata = request_data.get(key)
-        if isinstance(metadata, dict):
-            routing = metadata.get("routing")
-            if isinstance(routing, dict) and isinstance(routing.get("requested_model"), str):
-                return routing["requested_model"]
-    requested = request_data.get("model")
-    return requested if isinstance(requested, str) else None
-
-
-def _stamp_requested_model(response: Any, requested_model: str | None) -> None:
-    """Keep fallback provider resolution out of the client-visible model field."""
-    if not requested_model:
-        return
-    from litellm.proxy.utils import _UpstreamStreamBoundary
-    from litellm.router import FallbackAwareAnthropicMessagesStream
-    from litellm.llms.anthropic.pass_through.adapters.streaming_iterator import AnthropicSSEStream
-
-    if isinstance(response, _UpstreamStreamBoundary):
-        _stamp_requested_model(response._source, requested_model)
-        return
-    if isinstance(response, FallbackAwareAnthropicMessagesStream):
-        _stamp_requested_model(response._source_iterator, requested_model)
-        return
-    if isinstance(response, AnthropicSSEStream):
-        _stamp_requested_model(response._anthropic_wrapper, requested_model)
-        return
-    if isinstance(response, dict):
-        if "model" in response:
-            response["model"] = requested_model
-        nested = response.get("response")
-        message = response.get("message")
-        if isinstance(message, dict) and "model" in message:
-            message["model"] = requested_model
-    else:
-        model_descriptor = getattr(type(response), "model", None)
-        if hasattr(response, "model") and not (isinstance(model_descriptor, property) and model_descriptor.fset is None):
-            response.model = requested_model
-        nested = getattr(response, "response", None)
-    if isinstance(nested, dict):
-        if "model" in nested:
-            nested["model"] = requested_model
-    elif nested is not None:
-        _stamp_requested_model(nested, requested_model)
-
-
 @dataclass(frozen=True)
 class RoutingState:
-    active_model: str
+    active_model: str | None
     reasoning_effort: str | None = None
     fast_mode: bool = False
 
@@ -130,17 +101,23 @@ class RoutingUpdate(BaseModel):
 
 def _load_choices(deployments: list[dict]) -> tuple[ModelChoice, ...]:
     choices: list[ModelChoice] = []
-    seen: set[str] = set()
+    owners: dict[str, tuple] = {}
     for deployment in deployments:
-        model_id = deployment.get("model_name")
+        model_id = deployment["model_name"]
         info = deployment.get("model_info") or {}
-        if (
-            not isinstance(model_id, str)
-            or not model_id
-            or model_id in seen
-            or model_id in VIRTUAL_ALIASES
-            or info.get("selectable", True) is False
-        ):
+        if model_id in VIRTUAL_ALIASES:
+            continue
+        target = deployment["litellm_params"]["model"]
+        adapter, sep, wire_id = target.partition("/")
+        if model_id != (wire_id if sep else target) or not _public_id_allowed(model_id):
+            raise ValueError(f"Model {model_id!r} must use the exact provider ID from {target!r}")
+        owner = (adapter, info.get("source_id"), deployment["litellm_params"].get("api_base"))
+        if model_id in owners:
+            if owners[model_id] != owner:
+                raise ValueError(f"Ambiguous provider for model ID {model_id!r}")
+            raise ValueError(f"Duplicate configured model ID {model_id!r}")
+        owners[model_id] = owner
+        if info.get("selectable", True) is False:
             continue
         efforts = info.get("reasoning_efforts") or []
         if not isinstance(efforts, list) or not all(isinstance(effort, str) for effort in efforts):
@@ -148,16 +125,20 @@ def _load_choices(deployments: list[dict]) -> tuple[ModelChoice, ...]:
         choices.append(
             ModelChoice(
                 model_id=model_id,
-                display_name=str(info.get("display_name") or model_id),
+                display_name=model_id,
                 reasoning_efforts=tuple(efforts),
                 provider=str(info.get("provider") or "Other"),
                 source_id=str(info.get("source_id") or ""),
             )
         )
-        seen.add(model_id)
     if not choices:
         raise ValueError("litellm config has no selectable physical models")
     return tuple(choices)
+
+
+def _public_id_allowed(model_id: str) -> bool:
+    return (model_id not in VIRTUAL_ALIASES and model_id not in LEGACY_SELECTIONS and model_id != "luna-max"
+            and not model_id.startswith(("catalog-openai/", "catalog-antigravity/")) and "*" not in model_id)
 
 
 class RoutingControlPlane:
@@ -169,59 +150,100 @@ class RoutingControlPlane:
         self._lock = threading.RLock()
         config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
         self.deployments = config.get("model_list", [])
-        self.model_aliases = (config.get("router_settings") or {}).get("model_group_alias") or {}
-        self.choices = _load_choices(self.deployments)
+        aliases = (config.get("router_settings") or {}).get("model_group_alias") or {}
+        if set(aliases) - {"default"}:
+            raise ValueError("Public model aliases are unsupported. Use exact provider IDs.")
+        self.static_choices = _load_choices(self.deployments)
         from subroute.provider_catalog import read_catalog
         try:
             self.catalog = read_catalog(state_path)
-        except (OSError, ValueError, json.JSONDecodeError):
-            logger.warning("Unable to read provider catalog; saved dynamic selections require repair")
-            self.catalog = {"openai": [], "gemini": [], "openai_current": [], "gemini_current": [], "openai_efforts": {}}
-            # The saved selection is already control-plane state. Preserve it
-            # when only the supplementary inventory has been damaged.
-            try:
+        except (OSError, ValueError):
+            from subroute.provider_catalog import empty_catalog
+            logger.warning("Unable to read subscription inventory")
+            self.catalog = empty_catalog()
+        if state_path.is_file():
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            model, provider = self._saved_identity(raw)
+            if (provider in SUBSCRIPTIONS and _public_id_allowed(model) and raw["active_model"] not in LEGACY_SELECTIONS
+                    and model not in self.catalog[provider]):
                 from subroute.provider_catalog import _validated_models
-                saved = json.loads(state_path.read_text(encoding="utf-8"))["active_model"]
-                for prefix, provider in (("catalog-openai/", "openai"), ("catalog-antigravity/", "gemini")):
-                    if isinstance(saved, str) and saved.startswith(prefix):
-                        value = saved.removeprefix(prefix)
-                        if provider == "gemini":
-                            value = bytes.fromhex(value).decode("ascii")
-                        self.catalog[provider] = _validated_models([value])
-                        self.catalog[f"{provider}_current"] = list(self.catalog[provider])
-            except (OSError, ValueError, UnicodeDecodeError, KeyError, TypeError, json.JSONDecodeError):
-                pass
+                self.catalog[provider] = _validated_models([*self.catalog[provider], model])
         self._publish_catalog_choices()
-        self.allowed_models = frozenset(choice.model_id for choice in self.choices)
         self._state = self._load_or_create_state()
 
-    def _publish_catalog_choices(self) -> None:
-        from subroute.provider_catalog import catalog_alias
-        static = tuple(choice for choice in self.choices if not choice.model_id.startswith(("catalog-openai/", "catalog-antigravity/")))
-        configured_codex = {
-            entry.get("litellm_params", {}).get("model", "").removeprefix("codex-subscription/"): choice
-            for entry in self.deployments for choice in static
-            if entry.get("model_name") == choice.model_id
-            and isinstance(entry.get("litellm_params", {}).get("model"), str)
-            and entry["litellm_params"]["model"].startswith("codex-subscription/")
-        }
-        dynamic = tuple(
-            replace(configured_codex[model], model_id=catalog_alias(provider, model),
-                    display_name=model)
-            if provider == "openai" and model in configured_codex else
-            ModelChoice(model_id=catalog_alias(provider, model), display_name=model,
-                        provider=label, source_id=source)
-            for provider, label, source in (
-                ("openai", "OpenAI", "openai-subscription"),
-                ("gemini", "Antigravity", "gemini-subscription"),
-            ) for model in self.catalog[provider]
-        )
-        dynamic = tuple(replace(choice, reasoning_efforts=tuple(self.catalog["openai_efforts"][choice.display_name]))
-                        if choice.source_id == "openai-subscription" and choice.display_name in self.catalog["openai_efforts"]
-                        else choice for choice in dynamic)
-        self.choices = static + dynamic
+    @staticmethod
+    def _saved_identity(raw: dict) -> tuple[str, str | None]:
+        old = raw["active_model"]
+        if old.startswith("catalog-openai/"):
+            return old.removeprefix("catalog-openai/"), "openai"
+        if old.startswith("catalog-antigravity/"):
+            return bytes.fromhex(old.removeprefix("catalog-antigravity/")).decode("ascii"), "gemini"
+        if old in LEGACY_SELECTIONS:
+            model = LEGACY_SELECTIONS[old]
+            if old.startswith(("gemini-subscription", "antigravity-claude")) and raw.get("reasoning_effort"):
+                model = model.rsplit("-", 1)[0] + "-" + raw["reasoning_effort"]
+                return model, "gemini"
+            return model, None
+        return old, raw.get("catalog_provider")
 
-    def add_catalog_models(self, provider: str, models: list[str], efforts: dict[str, list[str]] | None = None) -> None:
+    def _catalog_choices(self, catalog: dict) -> dict[str, ModelChoice]:
+        choices = {choice.model_id: choice for choice in self.static_choices}
+        for provider, (source, label, _) in SUBSCRIPTIONS.items():
+            for model in catalog[provider]:
+                if not _public_id_allowed(model) or (model in choices and choices[model].source_id != source):
+                    raise ValueError(f"Ambiguous provider for model ID {model!r}")
+                choice = choices.get(model) or ModelChoice(model, model, provider=label, source_id=source)
+                if provider == "openai" and model in catalog["openai_efforts"]:
+                    choice = replace(choice, reasoning_efforts=tuple(catalog["openai_efforts"][model]))
+                choices[model] = choice
+        return choices
+
+    def _publish_catalog_choices(self) -> None:
+        choices = self._catalog_choices(self.catalog)
+        self.choices = tuple(choices.values())
+        self.allowed_models = frozenset(choices)
+
+    def visible_choices(self) -> tuple[ModelChoice, ...]:
+        with self._lock:
+            current = {source: set(self.catalog[f"{provider}_current"])
+                       for provider, (source, _, _) in SUBSCRIPTIONS.items() if self.catalog[provider]}
+            current.update(self.catalog["configured_current"])
+            unlisted_modalities = {entry["model_name"] for entry in self.deployments
+                                   if (entry.get("model_info") or {}).get("mode") == "audio_speech"}
+            return tuple(choice for choice in self.choices
+                         if choice.model_id in unlisted_modalities or choice.source_id not in current or choice.model_id in current[choice.source_id]
+                         or choice.model_id == self._state.active_model)
+
+    def update_configured_inventory(self, source: str, models: list[str], owners: dict[str, str]) -> None:
+        from subroute.provider_catalog import write_catalog
+        with self._lock:
+            previously_listed = self.catalog["configured_current"].get(source, [])
+            ownership = {key: value for key, value in self.catalog["owned_by"].items() if key not in previously_listed}
+            ownership.update(owners)
+            configured = {**self.catalog["configured_current"], source: models}
+            catalog = {**self.catalog, "configured_current": configured, "owned_by": ownership}
+            if catalog == self.catalog:
+                return
+            write_catalog(self.state_path, catalog)
+            self.catalog = catalog
+
+    def catalog_deployments(self, catalog: dict | None = None) -> list[dict]:
+        inventory = self.catalog if catalog is None else catalog
+        names = {entry["model_name"] for entry in self.deployments}
+        result = []
+        for provider, (source, label, adapter) in SUBSCRIPTIONS.items():
+            models = [model for model in inventory[provider] if model not in names]
+            if not models:
+                continue
+            connection = next(entry["litellm_params"] for entry in self.deployments
+                              if (entry.get("model_info") or {}).get("source_id") == source)
+            for model in models:
+                result.append({"model_name": model,
+                               "litellm_params": {**connection, "model": f"{adapter}/{model}"},
+                               "model_info": {"provider": label, "display_name": model, "source_id": source, "disable_background_health_check": True}})
+        return result
+
+    def add_catalog_models(self, provider: str, models: list[str], efforts: dict[str, list[str]] | None = None, *, router=None) -> None:
         from subroute.provider_catalog import SavedEffortUnavailable, _validated_efforts, _validated_models, write_catalog
         if provider not in {"openai", "gemini"}:
             raise ValueError("invalid catalog provider")
@@ -232,20 +254,32 @@ class RoutingControlPlane:
             if provider == "openai" and efforts is not None:
                 validated_efforts = _validated_efforts(efforts, catalog["openai_current"])
                 state = self._state
-                slug = state.active_model.removeprefix("catalog-openai/") if state.active_model.startswith("catalog-openai/") else None
-                if slug is None:
-                    upstream = next((entry.get("litellm_params", {}).get("model", "") for entry in self.deployments
-                                     if entry.get("model_name") == state.active_model), "")
-                    if isinstance(upstream, str) and upstream.startswith("codex-subscription/"):
-                        slug = upstream.removeprefix("codex-subscription/")
+                slug = state.active_model
                 if (slug in validated_efforts and state.reasoning_effort is not None
                         and state.reasoning_effort not in validated_efforts[slug]):
                     raise SavedEffortUnavailable("saved reasoning effort no longer offered")
                 catalog["openai_efforts"].update(validated_efforts)
-            write_catalog(self.state_path, catalog)
+            choices = self._catalog_choices(catalog)
+            added = []
+            try:
+                if router is not None:
+                    from litellm.types.router import Deployment
+                    existing = set(router.get_model_names())
+                    for entry in self.catalog_deployments(catalog):
+                        if entry["model_name"] not in existing:
+                            deployed = router.add_deployment(Deployment(**entry))
+                            if deployed is None:
+                                raise ValueError(f"Could not register {entry['model_name']!r}")
+                            added.append(deployed.model_info.id)
+                if catalog != self.catalog:
+                    write_catalog(self.state_path, catalog)
+            except Exception:
+                for deployment_id in reversed(added):
+                    router.delete_deployment(id=deployment_id)
+                raise
             self.catalog = catalog
-            self._publish_catalog_choices()
-            self.allowed_models = frozenset(choice.model_id for choice in self.choices)
+            self.choices = tuple(choices.values())
+            self.allowed_models = frozenset(choices)
 
     def _load_or_create_state(self) -> RoutingState:
         if not self.state_path.exists():
@@ -257,7 +291,7 @@ class RoutingControlPlane:
                 else self.choices[0].model_id
             )
             initial_model = os.getenv("ACTIVE_MODEL", fallback_model)
-            initial_model = self._configured_target(initial_model) or fallback_model
+            initial_model, _ = self._saved_identity({"active_model": initial_model})
             state = RoutingState(active_model=initial_model)
             self._validate(state)
             self._write_atomic(state)
@@ -268,9 +302,17 @@ class RoutingControlPlane:
             reasoning_effort=raw.get("reasoning_effort"),
             fast_mode=raw.get("fast_mode", False),
         )
-        routed_model = self._configured_target(state.active_model)
-        if routed_model is None:
-            routed_model = DEFAULT_TARGET_MODEL if DEFAULT_TARGET_MODEL in self.allowed_models else self.choices[0].model_id
+        routed_model, _ = self._saved_identity(raw)
+        if routed_model not in self.allowed_models:
+            logger.warning("Saved model %r is unavailable. Select an exact provider ID in /control.", routed_model)
+            fallback = DEFAULT_TARGET_MODEL if DEFAULT_TARGET_MODEL in self.allowed_models else self.choices[0].model_id
+            fallback_choice = next(choice for choice in self.choices if choice.model_id == fallback)
+            effort = state.reasoning_effort if state.reasoning_effort in fallback_choice.reasoning_efforts else None
+            state = replace(state, active_model=fallback, reasoning_effort=effort, fast_mode=False)
+            self._validate(state)
+            if raw != self._saved_state(state):
+                self._write_atomic(state)
+            return state
         active_choice = next(
             (choice for choice in self.choices if choice.model_id == routed_model), None
         )
@@ -285,17 +327,15 @@ class RoutingControlPlane:
             fast_mode=state.fast_mode and active_choice is not None and active_choice.source_id == "openai-subscription",
         )
         self._validate(state)
-        if raw != asdict(state):
+        if raw != self._saved_state(state):
             self._write_atomic(state)
         return state
 
-    def _configured_target(self, model: str) -> str | None:
-        if model in self.allowed_models:
-            return model
-        alias = self.model_aliases.get(model)
-        if isinstance(alias, dict):
-            alias = alias.get("model")
-        return alias if isinstance(alias, str) and alias in self.allowed_models else None
+    def _saved_state(self, state: RoutingState) -> dict:
+        saved = asdict(state)
+        if all(choice.model_id != state.active_model for choice in self.static_choices):
+            saved["catalog_provider"] = next(provider for provider in SUBSCRIPTIONS if state.active_model in self.catalog[provider])
+        return saved
 
     def _validate(self, state: RoutingState) -> None:
         if state.active_model not in self.allowed_models:
@@ -318,7 +358,7 @@ class RoutingControlPlane:
         )
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-                json.dump(asdict(state), stream, ensure_ascii=False, indent=2)
+                json.dump(self._saved_state(state), stream, ensure_ascii=False, indent=2)
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -346,6 +386,8 @@ class RoutingControlPlane:
 
     def resolve(self, requested_model: str | None) -> tuple[str | None, RoutingState]:
         state = self.snapshot()
+        if requested_model == "default" and state.active_model is None:
+            raise HTTPException(409, "Saved model is unavailable. Select a provider model in /control.")
         return (state.active_model if requested_model == "default" else requested_model), state
 
 
@@ -402,11 +444,8 @@ class DynamicRoutingPlugin(CustomLogger):
         # Preserve already-emitted items only on our hosted-image path.
         context = request_data.get("gateway_image_request") or {}
         repair = context.get("protocol") in {"responses", "aresponses"}
-        requested_model = _requested_model_name(request_data)
         completed_items = {}
-        _stamp_requested_model(response, requested_model)
-        async for event in repair_thinking_starts(response):
-            _stamp_requested_model(event, requested_model)
+        async for event in preserve_stream_identity(repair_thinking_starts(response)):
             if repair:
                 kind = getattr(event, "type", None)
                 if kind == "response.output_item.done":
@@ -419,11 +458,23 @@ class DynamicRoutingPlugin(CustomLogger):
                     event.response.output = [item for key, item in completed_items.items() if key not in ids] + list(output)
             yield event
 
+    async def async_post_call_streaming_deployment_hook(self, request_data, response_chunk, call_type):
+        # Native Responses events still carry the wire ID before conversion to Chat.
+        if field(response_chunk, "type") in {"response.created", "response.completed", "response.incomplete"}:
+            record_provider_model(field(field(response_chunk, "response"), "model"))
+        else:
+            hidden = getattr(response_chunk, "_hidden_params", {}) or {}
+            identity = current_model.get()
+            if identity is not None and identity.name is None:
+                record_provider_model(hidden.get("provider_response_model"))
+
     async def async_post_call_success_hook(self, data, user_api_key_dict, response):
-        # LiteLLM normally reports the resolved fallback model. Keep the
-        # client-visible model stable; fallback attempt metadata remains intact.
-        _stamp_requested_model(response, _requested_model_name(data))
-        return response
+        identity = current_model.get()
+        return restore_provider_model(response, identity.name if identity else None)
+
+    async def async_filter_listed_models(self, user_api_key_dict, model_names):
+        visible = {choice.model_id for choice in self.control_plane.visible_choices()}
+        return [name for name in model_names if name in visible]
 
     async def async_pre_call_hook(
         self,
@@ -440,9 +491,11 @@ class DynamicRoutingPlugin(CustomLogger):
                 raise HTTPException(status_code=400, detail="The Advisor tool has been retired.")
         from subroute.plugins.codex_credentials import select_receipt_tag
         select_receipt_tag(data)
+        current_model.set(ProviderModel())
         original_requested_model = data.get("model")
-        if isinstance(original_requested_model, str) and original_requested_model.startswith(("catalog-openai/", "catalog-antigravity/")) and original_requested_model not in self.control_plane.allowed_models:
-            raise HTTPException(status_code=404, detail="model is not in the refreshed provider catalog")
+        if (isinstance(original_requested_model, str) and original_requested_model not in VIRTUAL_ALIASES
+                and original_requested_model not in self.control_plane.allowed_models):
+            raise HTTPException(status_code=404, detail="Unknown provider model ID")
         requested_model = original_requested_model
         # This request snapshot is server-owned, never a client override.
         data.pop("gateway_image_request", None)
@@ -454,6 +507,7 @@ class DynamicRoutingPlugin(CustomLogger):
         # Keep the caller-visible identity in server-owned metadata before
         # any routing branch can rewrite data["model"]. Never trust a client
         # supplied routing.requested_model value.
+        metadata[RETURN_RAW_MODEL_NAME_METADATA_KEY] = True
         metadata["routing"] = {"requested_model": original_requested_model}
         if requested_model == "auto" and not _fallback_eligible(data, call_type):
             # The global chain is for text-only chat. Preserve media and
@@ -461,6 +515,9 @@ class DynamicRoutingPlugin(CustomLogger):
             # to their explicitly selected provider route.
             data["disable_fallbacks"] = True
         resolved_model, state = self.control_plane.resolve(requested_model)
+        extra_model = (data.get("extra_body") or {}).get("model") if isinstance(data.get("extra_body"), dict) else None
+        if extra_model is not None and extra_model != resolved_model:
+            raise HTTPException(400, detail="extra_body.model conflicts with the selected provider model ID")
         from subroute.audio import audio_route
         from subroute.plugins.image_tools import image_request_context
 
@@ -468,7 +525,7 @@ class DynamicRoutingPlugin(CustomLogger):
             if any(choice.model_id == resolved_model and choice.source_id == "gemini-subscription"
                    for choice in self.control_plane.choices):
                 audio_route(data, call_type)
-            image_context = image_request_context(data, call_type) if resolved_model == "codex-luna" else None
+            image_context = image_request_context(data, call_type) if resolved_model == DEFAULT_TARGET_MODEL else None
         except ValueError as exc:
             raise HTTPException(400, detail=str(exc)) from exc
         if image_context is not None:
@@ -478,13 +535,13 @@ class DynamicRoutingPlugin(CustomLogger):
             metadata["gateway_reasoning_effort"] = None
             metadata["gateway_target_fast_mode"] = False
             metadata["routing"] = {
-                "requested_model": original_requested_model, "resolved_model": "codex-luna",
+                "requested_model": original_requested_model, "resolved_model": DEFAULT_TARGET_MODEL,
                 "mode": "image_tool",
             }
-            data["model"] = "codex-luna"
+            data["model"] = DEFAULT_TARGET_MODEL
             data["gateway_image_request"] = image_context
             return data
-        if resolved_model == "codex-luna" and call_type in {"image_generation", "aimage_generation"}:
+        if resolved_model == DEFAULT_TARGET_MODEL and call_type in {"image_generation", "aimage_generation"}:
             data["disable_fallbacks"] = True
             from subroute.handlers.codex_images import IMAGE_MODEL, image_options
 
@@ -628,49 +685,9 @@ async def active_model_state(request: Request) -> dict[str, Any]:
 async def routing_options(request: Request) -> dict[str, Any]:
     """Presentation data for local control clients, never the request data path."""
     _require_local_control_request(request)
-    from subroute.provider_catalog import catalog_alias
-    visible = {catalog_alias(provider, model) for provider in ("openai", "gemini")
-               for model in control_plane.catalog[f"{provider}_current"]}
-    state = control_plane.snapshot()
-    active = state.active_model
-    choices = [asdict(choice)
-               for choice in control_plane.choices
-               if not choice.model_id.startswith(("catalog-openai/", "catalog-antigravity/"))
-               or choice.model_id in visible or choice.model_id == active]
-    # The current provider inventory is the target menu. Keep a saved static
-    # route visible without changing its routing.
-    static_models = {entry.get("model_name"): entry.get("litellm_params", {}).get("model", "")
-                     for entry in control_plane.deployments}
-    hidden_targets = set()
-    for choice in choices:
-        model_id = choice["model_id"]
-        upstream = static_models.get(model_id, "")
-        if not isinstance(upstream, str):
-            continue
-        slug = upstream.partition("/")[2]
-        if not slug or "*" in slug:
-            continue
-        provider = "openai" if upstream.startswith("codex-subscription/") else "gemini" if upstream.startswith("antigravity/") else None
-        if provider == "gemini" and slug.startswith("agy-"):
-            slug = "claude-" + slug.removeprefix("agy-")
-        choice["display_name"] = slug
-        if provider is None or not control_plane.catalog[f"{provider}_current"]:
-            continue
-        if model_id != active:
-            hidden_targets.add(model_id)
-            continue
-        if provider == "gemini":
-            from subroute.handlers.antigravity import MODELS, model_with_effort
-            if state.reasoning_effort:
-                slug = model_with_effort(slug, state.reasoning_effort)
-            canonical = next((name for name in control_plane.catalog["gemini_current"]
-                              if MODELS.get(name) and MODELS.get(name) == MODELS.get(slug)), None)
-            slug = canonical or slug
-        choice["display_name"] = slug
-        hidden_targets.add(catalog_alias(provider, slug))
     return {
-        "state": asdict(state),
-        "models": [choice for choice in choices if choice["model_id"] not in hidden_targets],
+        "state": asdict(control_plane.snapshot()),
+        "models": [asdict(choice) for choice in control_plane.visible_choices()],
     }
 
 
@@ -696,11 +713,15 @@ async def update_active_model(request: Request) -> dict[str, Any]:
 
 
 def _register_routes() -> None:
+    from litellm.proxy.proxy_server import model_info
     routes = (
         ("/api/active-model", active_model_state, "GET"),
         ("/api/active-model", update_active_model, "POST"),
         ("/api/routing-options", routing_options, "GET"),
         ("/api/model-catalog/refresh", refresh_model_catalog, "POST"),
+        # The native single-model route accepts one URL segment. OpenRouter IDs include a slash.
+        ("/v1/models/{model_id:path}", model_info, "GET"),
+        ("/models/{model_id:path}", model_info, "GET"),
     )
     for path, endpoint, method in routes:
         if not any(getattr(route, "path", None) == path and method in (getattr(route, "methods", None) or ())
@@ -709,4 +730,5 @@ def _register_routes() -> None:
 
 
 _register_routes()
+install_model_directory_metadata(lambda: control_plane)
 register_ui_routes(app)

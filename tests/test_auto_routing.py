@@ -19,7 +19,7 @@ CONFIG = Path(__file__).parents[1] / "config" / "litellm.yaml"
 
 def test_auto_preserves_client_effort_and_bypasses_saved_target(tmp_path):
     control = RoutingControlPlane(CONFIG, tmp_path / "policy.json")
-    control.update("codex-luna", reasoning_effort="high")
+    control.update("gpt-6-luna", reasoning_effort="high")
     plugin = DynamicRoutingPlugin(control)
     data = {"model": "auto", "messages": [{"role": "user", "content": "hello"}],
             "reasoning_effort": "low"}
@@ -31,17 +31,17 @@ def test_auto_preserves_client_effort_and_bypasses_saved_target(tmp_path):
 
 def test_generic_fallback_is_limited_to_text_chat_semantics():
     assert _fallback_eligible(
-        {"model": "minimax", "messages": [{"role": "user", "content": "hello"}]},
+        {"model": "MiniMax-M3", "messages": [{"role": "user", "content": "hello"}]},
         "acompletion",
     )
     assert not _fallback_eligible(
-        {"model": "minimax", "messages": [{"role": "user", "content": [
+        {"model": "MiniMax-M3", "messages": [{"role": "user", "content": [
             {"type": "text", "text": "describe"}, {"type": "image_url", "image_url": "data"},
         ]}]},
         "acompletion",
     )
-    assert not _fallback_eligible({"model": "minimax-tts", "input": "hello"}, "aspeech")
-    assert not _fallback_eligible({"model": "minimax", "messages": []}, "aembeddings")
+    assert not _fallback_eligible({"model": "speech-2.6-hd", "input": "hello"}, "aspeech")
+    assert not _fallback_eligible({"model": "MiniMax-M3", "messages": []}, "aembeddings")
 
 
 @pytest.mark.parametrize("failure_kind", ["unavailable", "bad_request", "context_window", "content_policy",
@@ -49,11 +49,11 @@ def test_generic_fallback_is_limited_to_text_chat_semantics():
 @pytest.mark.parametrize("exhausted", [False, True])
 def test_litellm_auto_fallback_order_and_exhaustion(monkeypatch, failure_kind, exhausted):
     primary = "auto"
-    chain = ["auto", "mimo-v2.6-pro", "codex-luna"]
+    chain = ["auto", "mimo-v2.6-pro", "gpt-6-luna"]
     settings = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     groups = [
-        "minimax", "auto", "codex-subscription", "openrouter", "mimo-v2.6-pro",
-        "mimo-v2.6-flash", "codex-luna",
+        "MiniMax-M3", "auto", "gpt-6-sol", "openrouter", "mimo-v2.6-pro",
+        "mimo-v2.6-flash", "gpt-6-luna",
     ]
     calls = []
     failure_count = len(chain) if exhausted else 1
@@ -132,19 +132,19 @@ def test_litellm_auto_fallback_order_and_exhaustion(monkeypatch, failure_kind, e
     assert calls == [f"openai/{group}" for group in expected_chain]
 
 
-def test_streaming_fallback_keeps_original_model_name(tmp_path):
+def test_streaming_fallback_preserves_answering_model_name(tmp_path):
     plugin = DynamicRoutingPlugin(RoutingControlPlane(CONFIG, tmp_path / "policy.json"))
     request_data = {
-        "model": "codex-subscription",
+        "model": "gpt-6-sol",
         "metadata": {"routing": {"requested_model": "default"}},
     }
 
     async def source():
-        yield {"object": "chat.completion.chunk", "model": "openrouter", "choices": []}
+        yield {"object": "chat.completion.chunk", "model": "mimo-v2.6-pro", "choices": []}
 
     async def check():
         response = plugin.async_post_call_streaming_iterator_hook(None, source(), request_data)
         chunks = [chunk async for chunk in response]
-        assert chunks[0]["model"] == "default"
+        assert chunks[0]["model"] == "mimo-v2.6-pro"
 
     asyncio.run(check())

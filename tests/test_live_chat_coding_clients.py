@@ -64,7 +64,7 @@ def _chat_output(record):
     return answer, "".join(reasoning), tools
 
 
-@pytest.mark.parametrize("provider", ["minimax", "openrouter", "mimo-v2.6-pro", "codex-luna", "gemini-subscription"])
+@pytest.mark.parametrize("provider", ["MiniMax-M3", "minimax/minimax-m3.1-flash", "mimo-v2.6-pro", "gpt-6-luna", "gemini-3.8-flash-high"])
 @pytest.mark.parametrize("client_name", ["opencode", "cline"])
 def test_actual_chat_client_tools_and_format(formatting_gateway, tmp_path, provider, client_name):
     executable = _executable(client_name)
@@ -86,7 +86,7 @@ def test_actual_chat_client_tools_and_format(formatting_gateway, tmp_path, provi
               'Return a brief Markdown answer containing FORMAT_SUM: <computed sum>, a two-row input table, '
               'and a fenced Python example containing the literal raw string r"\\n". Do not edit files.')
     formatting_gateway.set_policy(target=provider)
-    timeout = 240 if provider == "gemini-subscription" else 120
+    timeout = 240 if provider == "gemini-3.8-flash-high" else 120
     with WireRecorder(allowed_tools={"read_files", "submit_and_exit"} if client_name == "cline" else None) as recorder:
         if client_name == "opencode":
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps({

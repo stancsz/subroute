@@ -38,7 +38,7 @@ def request(audio=None):
 
 def test_mimo_asr_alias_keeps_audio_on_its_litellm_chat_route(tmp_path):
     control = make_control_plane(tmp_path, include_speech_models=True)
-    control.update("minimax")
+    control.update("MiniMax-M3")
     data = request()
     data["model"] = "mimo-v2.5-asr"
 
@@ -51,13 +51,13 @@ def test_mimo_asr_alias_keeps_audio_on_its_litellm_chat_route(tmp_path):
 @pytest.mark.parametrize(
     ("model", "call_type", "payload"),
     [
-        ("minimax-tts", "aspeech", {"input": "Hello", "voice": "alloy"}),
+        ("speech-2.6-hd", "aspeech", {"input": "Hello", "voice": "alloy"}),
         ("mimo-v2.5-tts", "acompletion", {"messages": [{"role": "assistant", "content": [{"type": "text", "text": "Hello"}]}], "audio": {"voice": "default"}}),
     ],
 )
 def test_explicit_tts_alias_reaches_native_route(tmp_path, model, call_type, payload):
     control = make_control_plane(tmp_path, include_speech_models=True)
-    control.update("minimax")
+    control.update("MiniMax-M3")
     data = {"model": model, **payload}
 
     result = asyncio.run(DynamicRoutingPlugin(control).async_pre_call_hook({}, None, data, call_type))
@@ -178,11 +178,11 @@ def test_mcp_tool_sends_actual_binary_to_gateway_and_checks_terminal_result(tmp_
     timeouts = []
     def transport(req):
         payload = json.loads(req.content)
-        assert payload["model"] == "gemini-subscription"
+        assert payload["model"] == "gemini-3.8-flash-high"
         audio = payload["messages"][0]["content"][1]["input_audio"]
         assert decode_audio(audio) == path.read_bytes()
         calls.append(payload)
-        return httpx.Response(200, json={"id": "fixture", "model": "gemini-subscription", "choices": [{"finish_reason": "stop", "message": {"content": "heard"}}], "usage": {"total_tokens": 12}})
+        return httpx.Response(200, json={"id": "fixture", "model": "gemini-3.8-flash-high", "choices": [{"finish_reason": "stop", "message": {"content": "heard"}}], "usage": {"total_tokens": 12}})
     def client(**kwargs):
         timeouts.append(kwargs["timeout"])
         return client_type(transport=httpx.MockTransport(transport), **kwargs)
@@ -203,7 +203,7 @@ def test_mcp_success_reports_litellm_retry_count_and_final_attempt_usage(tmp_pat
     client_type = httpx.AsyncClient
     def respond(req):
         return httpx.Response(200, headers={"x-litellm-attempted-retries": "2"}, json={
-            "id": "fixture", "model": "gemini-subscription",
+            "id": "fixture", "model": "gemini-3.8-flash-high",
             "choices": [{"finish_reason": "stop", "message": {"content": "heard"}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
         })
@@ -237,15 +237,15 @@ def test_gemini_retry_policy_is_scoped_to_content_policy_exceptions_and_group():
     settings = config["router_settings"]
     assert settings["num_retries"] == 0
     policies = settings["model_group_retry_policy"]
-    assert set(policies) == {"gemini-subscription"}
-    assert policies["gemini-subscription"] == {"ContentPolicyViolationErrorRetries": 2}
+    assert set(policies) == {"gemini-3.8-flash-high"}
+    assert policies["gemini-3.8-flash-high"] == {"ContentPolicyViolationErrorRetries": 2}
     policy_error = ContentPolicyViolationError(message="blocked", model="fixture", llm_provider="antigravity")
     generic_502 = BadGatewayError(message="temporary gateway error", model="fixture", llm_provider="antigravity")
-    assert get_num_retries_from_retry_policy(policy_error, model_group="gemini-subscription",
+    assert get_num_retries_from_retry_policy(policy_error, model_group="gemini-3.8-flash-high",
         model_group_retry_policy=policies) == 2
-    assert get_num_retries_from_retry_policy(generic_502, model_group="gemini-subscription",
+    assert get_num_retries_from_retry_policy(generic_502, model_group="gemini-3.8-flash-high",
         model_group_retry_policy=policies) is None
-    assert get_num_retries_from_retry_policy(policy_error, model_group="codex-luna",
+    assert get_num_retries_from_retry_policy(policy_error, model_group="gpt-6-luna",
         model_group_retry_policy=policies) is None
 
 
@@ -346,7 +346,7 @@ def test_mcp_failure_then_recovery_preserves_question_and_binary(tmp_path, monke
                 return httpx.Response(200, text="invalid")
             if outcome == "refused":
                 return httpx.Response(502, json={"error": {"message": "provider_content_filter phase=after_attachment_reads request_id=abc conversation_id=def"}})
-        return httpx.Response(200, json={"id": "fixture", "model": "other" if len(calls) == 1 and outcome == "wrong_model" else "gemini-subscription",
+        return httpx.Response(200, json={"id": "fixture", "model": "other" if len(calls) == 1 and outcome == "wrong_model" else "gemini-3.8-flash-high",
             "choices": [{"finish_reason": "stop", "message": {"content": "   " if len(calls) == 1 and outcome == "empty" else "heard"}}], "usage": {"total_tokens": 12}})
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_type(transport=httpx.MockTransport(transport), **kwargs))
     server = create_server(tmp_path, "http://fixture")
@@ -358,6 +358,9 @@ def test_mcp_failure_then_recovery_preserves_question_and_binary(tmp_path, monke
         return first, second
     first, second = asyncio.run(run())
     assert first.is_error and first.structured_content["error"]["code"] == code
+    if outcome == "wrong_model":
+        assert first.structured_content["requested_model"] == "gemini-3.8-flash-high"
+        assert first.structured_content["backend"] == "other"
     assert not second.is_error and second.structured_content["status"] == "complete"
     assert first.structured_content["inputs"] == second.structured_content["inputs"]
     assert len(calls) == 2

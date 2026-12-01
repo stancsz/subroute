@@ -28,4 +28,4 @@ RUN python -c "import os,tiktoken; os.environ['TIKTOKEN_CACHE_DIR']=os.environ['
 
 COPY src /app/src
 COPY config/litellm.yaml /app/config/
-ENTRYPOINT ["litellm"]
+ENTRYPOINT ["python", "-m", "subroute.gateway"]

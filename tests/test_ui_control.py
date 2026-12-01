@@ -9,7 +9,7 @@ def test_control_serves_selector_and_assets_without_provider_status_endpoints():
     response = client.get("/control")
     assert response.status_code == 200
     assert "Save model" in response.text
-    assert "Refresh subscription models" in response.text
+    assert "Refresh models" in response.text
     assert client.get("/control/styles.css").status_code == 200
     assert client.get("/control/app.js").status_code == 200
     assert client.get("/api/source-status").status_code == 404

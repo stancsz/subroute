@@ -24,13 +24,13 @@ def control(tmp_path):
 
 
 def test_reasoning_persists_independently_and_old_state_still_loads(control):
-    control.update("codex-luna", reasoning_effort="high")
+    control.update("gpt-6-luna", reasoning_effort="high")
     restarted = RoutingControlPlane(control.config_path, control.state_path)
     assert restarted.snapshot() == control.snapshot()
-    control.update("codex-luna")  # Existing API clients omit effort.
+    control.update("gpt-6-luna")  # Existing API clients omit effort.
     assert control.snapshot().reasoning_effort == "high"
     assert control.snapshot().reasoning_effort == "high"
-    control.update("desktop")
+    control.update("qwen2.5-coder:7b")
     assert control.snapshot().reasoning_effort is None
     raw = json.loads(control.state_path.read_text())
     raw.pop("reasoning_effort")
@@ -43,15 +43,15 @@ def test_invalid_effort_fails_before_state_changes(control, monkeypatch):
     client = TestClient(app, client=("127.0.0.1", 50000))
     original = control.snapshot()
     for endpoint, body in [
-        ("/api/active-model", {"model": "gemini-subscription-pro", "mode": "alias", "reasoning_effort": "medium"}),
-        ("/api/active-model", {"model": "codex-luna", "mode": "alias", "reasoning_effort": "ultra"}),
+        ("/api/active-model", {"model": "gemini-4-argon-high", "mode": "alias", "reasoning_effort": "medium"}),
+        ("/api/active-model", {"model": "gpt-6-luna", "mode": "alias", "reasoning_effort": "ultra"}),
     ]:
         assert client.post(endpoint, json=body).status_code == 422
         assert control.snapshot() == original
-    result = client.post("/api/active-model", json={"model": "codex-luna", "mode": "force", "reasoning_effort": "high"})
+    result = client.post("/api/active-model", json={"model": "gpt-6-luna", "mode": "force", "reasoning_effort": "high"})
     assert result.status_code == 200
     assert result.json()["reasoning_effort"] == "high"
-    assert client.post("/api/active-model", json={"model": "codex-luna", "mode": "force", "reasoning_effort": None}).json()["reasoning_effort"] is None
+    assert client.post("/api/active-model", json={"model": "gpt-6-luna", "mode": "force", "reasoning_effort": None}).json()["reasoning_effort"] is None
 
 
 def test_fast_mode_is_openai_target_only_and_persists(control, monkeypatch):
@@ -64,30 +64,30 @@ def test_fast_mode_is_openai_target_only_and_persists(control, monkeypatch):
     assert control.snapshot() == original
 
     response = client.post("/api/active-model", json={
-        "model": "codex-luna", "mode": "force", "fast_mode": True,
+        "model": "gpt-6-luna", "mode": "force", "fast_mode": True,
     })
     assert response.status_code == 200
     assert response.json()["fast_mode"] is True
     assert RoutingControlPlane(control.config_path, control.state_path).snapshot().fast_mode is True
     # Existing clients that omit the field retain the current target setting.
     assert client.post("/api/active-model", json={
-        "model": "codex-luna", "mode": "alias",
+        "model": "gpt-6-luna", "mode": "alias",
     }).json()["fast_mode"] is True
     # Selecting another target clears the saved speed setting.
     response = client.post("/api/active-model", json={
-        "model": "minimax", "mode": "force",
+        "model": "MiniMax-M3", "mode": "force",
     })
     assert response.status_code == 200
     assert response.json()["fast_mode"] is False
 
 
-@pytest.mark.parametrize("requested,expected", [("default", True), ("codex-luna", False)])
+@pytest.mark.parametrize("requested,expected", [("default", True), ("gpt-6-luna", False)])
 def test_fast_mode_uses_target_routing_snapshot(control, requested, expected):
-    control.update("codex-luna", fast_mode=True)
+    control.update("gpt-6-luna", fast_mode=True)
     plugin = DynamicRoutingPlugin(control)
     data = {"model": requested, "metadata": {}}
     asyncio.run(plugin.async_pre_call_hook({}, None, data, "acompletion"))
-    control.update("codex-luna", fast_mode=False)
+    control.update("gpt-6-luna", fast_mode=False)
     assert data["metadata"]["gateway_target_fast_mode"] is expected
     dispatch = {**data, "api_base": "https://chatgpt.com/backend-api/codex"}
     result = asyncio.run(plugin.async_pre_call_deployment_hook(dispatch, "acompletion"))
@@ -98,13 +98,13 @@ def test_fast_mode_uses_target_routing_snapshot(control, requested, expected):
     assert (advisor_dispatch or dispatch).get("service_tier") == ("fast" if expected else None)
 
 
-@pytest.mark.parametrize("requested,expected", [("default", "high"), ("codex-luna", None)])
+@pytest.mark.parametrize("requested,expected", [("default", "high"), ("gpt-6-luna", None)])
 def test_effort_only_overrides_routed_requests_and_uses_one_snapshot(control, requested, expected):
-    control.update("codex-luna", reasoning_effort="high")
+    control.update("gpt-6-luna", reasoning_effort="high")
     plugin = DynamicRoutingPlugin(control)
     data = {"model": requested, "reasoning_effort": "low", "metadata": {"gateway_reasoning_effort": "max"}}
     asyncio.run(plugin.async_pre_call_hook({}, None, data, "acompletion"))
-    control.update("codex-luna", reasoning_effort="medium")
+    control.update("gpt-6-luna", reasoning_effort="medium")
     result = asyncio.run(plugin.async_pre_call_deployment_hook(data, "acompletion"))
     assert data["metadata"]["gateway_reasoning_effort"] == expected
     assert (result or data)["reasoning_effort"] == (expected or "low")
@@ -131,7 +131,7 @@ def test_chat_override_preserves_reasoning_summary_and_original_request(control)
 
 @pytest.mark.parametrize("provider_metadata", [None, {"label": "client-value"}])
 def test_responses_policy_never_leaks_into_provider_metadata(control, provider_metadata):
-    control.update("codex-luna", reasoning_effort="low")
+    control.update("gpt-6-luna", reasoning_effort="low")
     plugin = DynamicRoutingPlugin(control)
     data = {"model": "default", "input": [{"role": "user", "content": "hello"}]}
     if provider_metadata is not None:
@@ -143,7 +143,7 @@ def test_responses_policy_never_leaks_into_provider_metadata(control, provider_m
 
 
 @pytest.mark.parametrize("protocol", ["chat", "messages"])
-@pytest.mark.parametrize("alias,model,effort", [("codex-luna", "gpt-6-luna", "high")])
+@pytest.mark.parametrize("alias,model,effort", [("gpt-6-luna", "gpt-6-luna", "high")])
 def test_native_codex_bridge_transmits_selected_effort(control, monkeypatch, protocol, alias, model, effort):
     control.update(alias, reasoning_effort=effort)
     plugin = DynamicRoutingPlugin(control)
@@ -176,11 +176,12 @@ def test_native_codex_bridge_transmits_selected_effort(control, monkeypatch, pro
 
 
 @pytest.mark.parametrize("provider,model", [
-    ("antigravity", "gemini-3.1-pro"),
-    ("antigravity", "agy-opus-5-5"),
-    ("antigravity", "agy-sonnet-5-5"),
+    ("antigravity", "gemini-4-argon-high"),
+    ("antigravity", "claude-opus-5-5-high"),
+    ("antigravity", "claude-sonnet-5-5-high"),
 ])
 def test_native_custom_provider_transmits_target_effort(control, monkeypatch, provider, model):
+    monkeypatch.setattr(litellm, "drop_params", True)
     plugin = DynamicRoutingPlugin(control)
     monkeypatch.setattr(litellm, "callbacks", [plugin])
     captured = []
@@ -205,22 +206,14 @@ def test_native_custom_provider_transmits_target_effort(control, monkeypatch, pr
     ))
     assert result["content"][0]["text"] == "OK"
     if provider == "antigravity":
-        assert captured == [(f"{model}-high", None)]
+        assert captured == [(model, None)]
     else:
         assert captured == [(model, "high")]
 
 
-@pytest.mark.parametrize("model,effort,expected", [
-    ("gemini-4-hydrogen", "medium", "gemini-4-hydrogen-medium"),
-    ("gemini-4-argon", "medium", "gemini-4-argon-medium"),
-    ("gemini-3.8-flash", "medium", "gemini-3.8-flash-medium"),
-    ("gemini-3.7-flash", "low", "gemini-3.7-flash-low"),
-    ("gemini-3.6-flash", "high", "gemini-3.6-flash-high"),
-    ("gemini-3.1-pro", "low", "gemini-3.1-pro-low"),
-    ("agy-opus-5-5-medium", "high", "agy-opus-5-5-high"),
-    ("agy-sonnet-5-5-medium", "low", "agy-sonnet-5-5-low"),
-])
-def test_gemini_effort_selects_catalog_variant(model, effort, expected):
-    assert antigravity.model_with_effort(model, effort) == expected
+@pytest.mark.parametrize("model", ["gemini-4-hydrogen-medium", "claude-opus-5-5-medium"])
+def test_antigravity_never_substitutes_an_effort_variant(model):
+    assert antigravity.model_with_effort(model, "medium") == model
+    assert antigravity.model_with_effort(model, None) == model
     with pytest.raises(ValueError, match="Unsupported"):
-        antigravity.model_with_effort(model, "xhigh")
+        antigravity.model_with_effort(model, "high")

@@ -20,7 +20,7 @@ DIRECT_MODEL = "minimax/MiniMax-M3.1-Flash"
 @pytest.mark.parametrize("effort", ["medium", "high", "max"])
 def test_configured_direct_alias_reaches_native_endpoint(protocol, effort, monkeypatch):
     config = yaml.safe_load((ROOT / "config/litellm.yaml").read_text(encoding="utf-8"))
-    entry = next(e for e in config["model_list"] if e["model_name"] == "minimax-flash-direct")
+    entry = next(e for e in config["model_list"] if e["model_name"] == "MiniMax-M3.1-Flash")
     params = entry["litellm_params"]
     assert params["model"] == DIRECT_MODEL
     assert params["api_key"] == "os.environ/MINIMAX_API_KEY"
