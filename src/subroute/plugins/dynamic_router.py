@@ -6,6 +6,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from dataclasses import asdict, dataclass, replace
@@ -13,12 +14,12 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from litellm.constants import RETURN_RAW_MODEL_NAME_METADATA_KEY
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.llms.custom_llm import CustomLLMError
 from litellm.litellm_core_utils.core_helpers import get_or_create_metadata_bucket, get_metadata_variable_name_from_kwargs
-from litellm.proxy.proxy_server import app
+from litellm.proxy.proxy_server import app, user_api_key_auth
 from subroute.model_identity import (ProviderModel, current_model, field, install_model_directory_metadata, preserve_stream_identity,
                                      record_provider_model, restore_provider_model)
 from subroute.ui_control import register_ui_routes
@@ -445,23 +446,47 @@ class DynamicRoutingPlugin(CustomLogger):
         context = request_data.get("gateway_image_request") or {}
         repair = context.get("protocol") in {"responses", "aresponses"}
         completed_items = {}
-        async for event in preserve_stream_identity(repair_thinking_starts(response)):
-            if repair:
-                kind = getattr(event, "type", None)
-                if kind == "response.output_item.done":
-                    item = event.item
-                    item = item if isinstance(item, dict) else item.model_dump(exclude_none=True)
-                    completed_items[item["id"]] = item
-                elif kind == "response.completed":
-                    output = event.response.output
-                    ids = {item.get("id") if isinstance(item, dict) else item.id for item in output}
-                    event.response.output = [item for key, item in completed_items.items() if key not in ids] + list(output)
-            yield event
+        try:
+            async for event in preserve_stream_identity(repair_thinking_starts(response)):
+                if repair:
+                    kind = field(event, "type")
+                    if kind == "response.output_item.done":
+                        item = field(event, "item")
+                        item = item if isinstance(item, dict) else item.model_dump(exclude_none=True)
+                        completed_items[item["id"]] = item
+                    elif kind == "response.completed":
+                        response_obj = field(event, "response")
+                        output = field(response_obj, "output") or []
+                        ids = {item.get("id") if isinstance(item, dict) else item.id for item in output}
+                        response_obj.output = [item for key, item in completed_items.items() if key not in ids] + list(output)
+                kind = field(event, "type")
+                terminal = {"response.completed": "completed", "response.incomplete": "incomplete",
+                            "response.failed": "failed"}.get(kind)
+                if terminal is not None:
+                    from subroute.experiment_receipts import persist_terminal, record_response
+                    record_response(field(event, "response"))
+                    try:
+                        await persist_terminal(terminal)
+                    except Exception as exc:
+                        logger.error("Unable to persist experiment terminal receipt: %s", type(exc).__name__)
+                yield event
+        except BaseException as exc:
+            from subroute.experiment_receipts import persist_terminal
+            try:
+                await persist_terminal("failed", error=exc)
+            except Exception as receipt_error:
+                logger.error("Unable to persist experiment failure receipt: %s", type(receipt_error).__name__)
+            raise
 
     async def async_post_call_streaming_deployment_hook(self, request_data, response_chunk, call_type):
         # Native Responses events still carry the wire ID before conversion to Chat.
-        if field(response_chunk, "type") in {"response.created", "response.completed", "response.incomplete"}:
+        if field(response_chunk, "type") in {
+            "response.created", "response.completed", "response.incomplete", "response.failed"
+        }:
             record_provider_model(field(field(response_chunk, "response"), "model"))
+            from subroute.experiment_receipts import record_response
+            if field(response_chunk, "type") in {"response.completed", "response.incomplete", "response.failed"}:
+                record_response(field(response_chunk, "response"))
         else:
             hidden = getattr(response_chunk, "_hidden_params", {}) or {}
             identity = current_model.get()
@@ -470,7 +495,19 @@ class DynamicRoutingPlugin(CustomLogger):
 
     async def async_post_call_success_hook(self, data, user_api_key_dict, response):
         identity = current_model.get()
+        if not hasattr(response, "__aiter__"):
+            from subroute.experiment_receipts import persist_terminal, record_response
+            record_response(response)
+            status = field(response, "status") or "completed"
+            try:
+                await persist_terminal(str(status))
+            except Exception as exc:
+                logger.error("Unable to persist experiment terminal receipt: %s", type(exc).__name__)
         return restore_provider_model(response, identity.name if identity else None)
+
+    async def async_post_call_failure_hook(self, request_data, original_exception, user_api_key_dict, traceback_str=None):
+        from subroute.experiment_receipts import persist_terminal
+        await persist_terminal("failed", error=original_exception)
 
     async def async_filter_listed_models(self, user_api_key_dict, model_names):
         visible = {choice.model_id for choice in self.control_plane.visible_choices()}
@@ -491,6 +528,12 @@ class DynamicRoutingPlugin(CustomLogger):
                 raise HTTPException(status_code=400, detail="The Advisor tool has been retired.")
         from subroute.plugins.codex_credentials import select_receipt_tag
         select_receipt_tag(data)
+        from subroute.experiment_receipts import begin_receipt
+        request = data.get("proxy_server_request") or {}
+        headers = request.get("headers") or {}
+        call_id = next((v for k, v in headers.items() if k.lower() == "x-subroute-receipt"), None)
+        begin_receipt(call_id if isinstance(call_id, str) and re.fullmatch(r"[a-f0-9]{32}", call_id) else None,
+                      data.get("model"))
         current_model.set(ProviderModel())
         original_requested_model = data.get("model")
         if (isinstance(original_requested_model, str) and original_requested_model not in VIRTUAL_ALIASES
@@ -583,6 +626,8 @@ class DynamicRoutingPlugin(CustomLogger):
         return data
 
     async def async_pre_call_deployment_hook(self, kwargs: dict[str, Any], call_type: Any) -> dict | None:
+        from subroute.experiment_receipts import record_route
+        record_route(kwargs)
         metadata = kwargs.get(get_metadata_variable_name_from_kwargs(kwargs)) or {}
         effort = metadata.get("gateway_reasoning_effort")
         fast_mode = metadata.get("gateway_target_fast_mode") is True
@@ -712,6 +757,84 @@ async def update_active_model(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _responses_count_messages(value: Any) -> list[dict[str, Any]]:
+    """Convert the narrow Responses text/image input shape into LiteLLM's counter shape."""
+    if isinstance(value, str):
+        return [{"role": "user", "content": value}]
+    if not isinstance(value, list) or not value:
+        raise HTTPException(status_code=422, detail="input must be a string or non-empty message array")
+    messages = []
+    for message in value:
+        if not isinstance(message, dict) or set(message) != {"role", "content"}:
+            raise HTTPException(status_code=422, detail="unsupported Responses input item")
+        role, content = message["role"], message["content"]
+        if role not in {"system", "developer", "user", "assistant"}:
+            raise HTTPException(status_code=422, detail="unsupported Responses input role")
+        if isinstance(content, str):
+            messages.append({"role": role, "content": content})
+            continue
+        if not isinstance(content, list):
+            raise HTTPException(status_code=422, detail="unsupported Responses content")
+        converted = []
+        for item in content:
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=422, detail="unsupported Responses content block")
+            kind = item.get("type")
+            if kind in {"text", "input_text"} and set(item) == {"type", "text"} and isinstance(item["text"], str):
+                converted.append({"type": "text", "text": item["text"]})
+            elif kind == "input_image" and set(item) <= {"type", "image_url", "detail"}:
+                image_url = item.get("image_url")
+                detail = item.get("detail", "auto")
+                if (not isinstance(image_url, str) or not image_url.startswith("data:image/")
+                        or detail not in {"auto", "low", "high"}):
+                    raise HTTPException(status_code=422, detail="unsupported image input")
+                converted.append({"type": "image_url", "image_url": {"url": image_url, "detail": detail}})
+            else:
+                raise HTTPException(status_code=422, detail="unsupported Responses content block")
+        messages.append({"role": role, "content": converted})
+    return messages
+
+
+async def responses_input_tokens(request: Request, _auth=Depends(user_api_key_auth)) -> dict[str, Any]:
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        raise HTTPException(status_code=415, detail="application/json is required")
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="invalid JSON body") from exc
+    if not isinstance(payload, dict) or set(payload) != {"model", "input"}:
+        raise HTTPException(status_code=422, detail="model and input are required")
+    model = payload["model"]
+    if not isinstance(model, str) or model not in control_plane.allowed_models:
+        raise HTTPException(status_code=404, detail="Unknown provider model ID")
+    messages = _responses_count_messages(payload["input"])
+    try:
+        import litellm
+        count = litellm.token_counter(model=model, messages=messages, use_default_image_token_count=True)
+    except Exception as exc:
+        logger.info("Responses token estimate unavailable for selected model: %s", type(exc).__name__)
+        raise HTTPException(status_code=422, detail="LiteLLM could not estimate this input for the selected model") from exc
+    if type(count) is not int or count < 0:
+        raise HTTPException(status_code=502, detail="LiteLLM returned an invalid token estimate")
+    return {"input_tokens": count, "estimated": True, "source": "litellm.token_counter"}
+
+
+async def experiment_receipt(request: Request, call_id: str,
+                             _auth=Depends(user_api_key_auth)):
+    _require_local_control_request(request)
+    if not re.fullmatch(r"[a-f0-9]{32}", call_id):
+        raise HTTPException(status_code=404, detail="Receipt not found")
+    try:
+        from subroute.experiment_receipts import read_receipt
+        receipt = await read_receipt(call_id)
+    except Exception as exc:
+        logger.error("Experiment receipt lookup failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Receipt storage unavailable") from exc
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Receipt not found")
+    return receipt
+
+
 def _register_routes() -> None:
     from litellm.proxy.proxy_server import model_info
     routes = (
@@ -719,6 +842,8 @@ def _register_routes() -> None:
         ("/api/active-model", update_active_model, "POST"),
         ("/api/routing-options", routing_options, "GET"),
         ("/api/model-catalog/refresh", refresh_model_catalog, "POST"),
+        ("/v1/responses/input_tokens", responses_input_tokens, "POST"),
+        ("/v1/experiment-receipts/{call_id}", experiment_receipt, "GET"),
         # The native single-model route accepts one URL segment. OpenRouter IDs include a slash.
         ("/v1/models/{model_id:path}", model_info, "GET"),
         ("/models/{model_id:path}", model_info, "GET"),
@@ -727,6 +852,16 @@ def _register_routes() -> None:
         if not any(getattr(route, "path", None) == path and method in (getattr(route, "methods", None) or ())
                    for route in app.routes):
             app.add_api_route(path, endpoint, methods=[method], include_in_schema=False)
+        if path == "/v1/responses/input_tokens":
+            # LiteLLM's included API router also claims this path. Place the
+            # stricter exact-catalog implementation before included routers.
+            route = next((route for route in app.router.routes
+                          if getattr(route, "path", None) == path and method in (getattr(route, "methods", None) or ())), None)
+            if route is not None:
+                app.router.routes.remove(route)
+                index = next((i for i, item in enumerate(app.router.routes)
+                              if type(item).__name__ == "_IncludedRouter"), len(app.router.routes))
+                app.router.routes.insert(index, route)
 
 
 _register_routes()

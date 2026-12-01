@@ -28,6 +28,37 @@ flowchart TB
 - **Evidence for each route:** probe a selected ID and record its status, response ID, and provider error without saving generated answer text.
 - **Visible routing choices:** `default` follows the saved selection; `auto` uses the configured fallback chain. Use an explicit model ID for a controlled comparison.
 
+## Run one Spot Advisor model comparison
+
+A research agent can send the same frozen diagnostic through two exact model IDs, keep effort equal, and retrieve one gateway-owned route receipt for every model call. This avoids hand-matching client logs to gateway logs. The receipts include the requested and returned IDs, provider route, response ID, terminal status, latency, usage when available, and retry/fallback outcome. Prompts and tool payloads are not stored in the receipt table.
+
+**Caller and request:** A Spot Advisor coding agent fixes the `pilot-zero-capacity` diagnostic once with `gpt-6-luna` and once with `gpt-6.2-astra`, both at medium effort, through local Subroute staging.
+
+**Invocation:** From the Subroute checkout, with staging already listening on port 4005 and `EXPERTS_API_KEY` set in the environment:
+
+```powershell
+$env:SPOT_ADVISOR_TRANSPORT = "subroute"
+$env:EXPERTS_BASE_URL = "http://127.0.0.1:4005/v1"
+$run = Join-Path (Resolve-Path ..\spot-advisor).Path "eval/runs/subroute-pilot-$(Get-Date -Format yyyyMMdd-HHmmss)"
+uv run python scripts/probe_models.py --url http://127.0.0.1:4005 --output "$run/model-probes.json" --model gpt-6-luna --responses-capabilities --verify-unknown-rejected
+if ($LASTEXITCODE -ne 0) { throw "Model probes failed; stop and inspect model-probes.json." }
+Push-Location ..\spot-advisor
+try {
+    python -B eval/run.py --stage pilot --suite diagnostic --case pilot-zero-capacity --output $run --transport subroute --base-url http://127.0.0.1:4005/v1 --models gpt-6-luna,gpt-6.2-astra --effort medium
+    if ($LASTEXITCODE -ne 0) { throw "Diagnostic failed; stop and preserve the run." }
+    python -B eval/checkpoint_pilot.py --output "$run/checkpoint" --case pilot-zero-capacity --subroute-smoke --base-url http://127.0.0.1:4005/v1
+    if ($LASTEXITCODE -ne 0) { throw "Checkpoint smoke failed; stop and preserve the run." }
+    python -B eval/visual22.py --output "$run/visual" --subroute-smoke --model gpt-6.2-astra --base-url http://127.0.0.1:4005/v1
+    if ($LASTEXITCODE -ne 0) { throw "Visual smoke failed; stop and preserve the run." }
+    python -B ..\subroute\scripts\check_experiment_receipts.py --run $run --gateway http://127.0.0.1:4005
+    if ($LASTEXITCODE -ne 0) { throw "Receipt check failed; do not rerun model requests." }
+} finally { Pop-Location }
+```
+
+**Expected result:** The run contains two independently graded `model.patch` artifacts, executor journals, one checkpoint continuation, one visual marker result, and a `probe-attempts.jsonl` journal for the four Luna probe calls. The probe report records the text, tool-continuation and image-input checks plus a rejected unlisted-ID control. The model-response budget is at most 19: five per diagnostic arm, one treatment consultation per arm, two checkpoint calls, one image call, and four selected-model probe calls. The checker writes `receipt-check.json`; accept the run only when it reports `status: pass` and `joined_count` equals `dispatch_count`. This is a transport and receipt check, not evidence that either model is better. Hands-on time, review frequency, interventions, and no-handoff completion remain unmeasured until observed.
+
+**Next capability:** Run the optional Responses tool-continuation and synthetic-image checks with `scripts/probe_models.py --responses-capabilities` for freshly refreshed exact IDs. Expand the experiment only after both checks and the independent receipt join pass for every selected model.
+
 ## Start a local gateway
 
 Prerequisites: Docker Compose v2 and provider credentials for the routes you intend to use. Codex subscription discovery uses `~/.codex/auth.json`. Other API models use the credentials configured in your Compose environment. Antigravity's subscription bridge is optional. The default listener binds to `127.0.0.1`; keep it on the local host.
