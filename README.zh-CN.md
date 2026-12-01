@@ -15,11 +15,11 @@ Subroute 把这些路由放进一个本地 LiteLLM 网关。选择器和 `GET /v
 ## 工作方式
 
 ```mermaid
-flowchart LR
-    client["编程客户端或研究脚本"] -->|"model = gpt-6-luna"| gateway["本机 Subroute 网关"]
-    gateway -->|"供应商原始 ID"| provider["订阅、API 或本地模型"]
-    provider -->|"响应模型 ID、结果或错误"| gateway
-    gateway -->|"请求与结果"| record["探测报告"]
+flowchart TB
+    client["编程客户端 / 研究脚本"] -->|"精确模型 ID"| gateway["本机 Subroute"]
+    gateway -->|"相同供应商 ID"| provider["订阅、API 或本地模型"]
+    provider -->|"响应 ID 或错误"| gateway
+    gateway -->|"请求、状态、模型 ID"| record["探测报告"]
 ```
 
 - **身份准确：** 选择供应商列出的原始 ID，不把推理强度或速度编码进自造模型名。

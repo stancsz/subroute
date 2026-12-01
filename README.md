@@ -15,11 +15,11 @@ Subroute puts those routes behind one local LiteLLM gateway. It exposes the prov
 ## How it works
 
 ```mermaid
-flowchart LR
-    client["Coding client or research script"] -->|"model = gpt-6-luna"| gateway["Subroute on localhost"]
-    gateway -->|"exact provider ID"| provider["Subscription, API, or local model"]
-    provider -->|"response model ID, result, or error"| gateway
-    gateway -->|"request and outcome"| record["Probe report"]
+flowchart TB
+    client["Coding client / research script"] -->|"exact model ID"| gateway["Subroute on localhost"]
+    gateway -->|"same provider ID"| provider["Subscription, API, or local model"]
+    provider -->|"response ID or error"| gateway
+    gateway -->|"request, status, IDs"| record["Probe report"]
 ```
 
 - **Exact identity:** select the same ID the provider lists. Do not encode reasoning effort or speed in a generated model name.
