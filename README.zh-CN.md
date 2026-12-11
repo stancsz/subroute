@@ -26,7 +26,7 @@ flowchart TB
 - **一个入口：** 兼容客户端可使用 Chat Completions、Responses 和 Anthropic Messages。
 - **可用目录：** 刷新供应商列表、排序并去重；遇到供应商归属不明确的 ID 时拒绝注册。
 - **每条路由有证据：** 探测指定 ID，并记录状态码、响应 ID 和供应商错误，不保存生成的回答文本。
-- **路由选择清晰：** `default` 跟随已保存的选择；`auto` 使用配置好的回退链。要做受控比较时，请显式指定模型 ID。
+- **由调用方选择模型：** 每次请求都使用 `GET /v1/models` 中列出的原始模型 ID。`default` 和 `auto` 不再受支持。
 
 ## 用 Spot Advisor 比较两个模型
 
@@ -76,7 +76,7 @@ $models = Invoke-RestMethod http://127.0.0.1:4000/v1/models
 $models.data | Select-Object -ExpandProperty id
 ```
 
-在 [http://127.0.0.1:4000/control/](http://127.0.0.1:4000/control/) 使用模型选择器。OpenAI 兼容客户端的 Base URL 设为 `http://127.0.0.1:4000/v1`。Anthropic Messages 客户端的 Base URL 设为 `http://127.0.0.1:4000`。
+在 [http://127.0.0.1:4000/control/](http://127.0.0.1:4000/control/) 浏览、刷新和复制模型 ID，再在客户端中选择。OpenAI 兼容客户端的 Base URL 设为 `http://127.0.0.1:4000/v1`。Anthropic Messages 客户端的 Base URL 设为 `http://127.0.0.1:4000`。
 
 ## 使用固定模型 ID 发送请求
 
@@ -92,7 +92,7 @@ $response = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4000/v1/chat/co
 $response.model
 ```
 
-供应商返回模型 ID 时，响应字段会保留该 ID。2026-11-30 对 `gpt-6-luna` 的探测返回了 `gpt-6-luna`。请分别记录所选模型 ID 和 `reasoning_effort`；研究需要固定模型时，显式指定 ID，不要依赖可能变化的 `default`。
+供应商返回模型 ID 时，响应字段会保留该 ID。2026-11-30 对 `gpt-6-luna` 的探测返回了 `gpt-6-luna`。请分别记录所选模型 ID 和 `reasoning_effort`。每次请求都必须指定目录中的模型 ID。
 
 ## 探测模型路由
 
