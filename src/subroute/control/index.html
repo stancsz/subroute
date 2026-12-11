@@ -3,24 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Subroute</title>
+  <title>Subroute model catalog</title>
   <link rel="stylesheet" href="/control/styles.css">
   <script src="/control/app.js" defer></script>
 </head>
 <body>
   <main>
-    <h1>Subroute</h1>
-    <p>Clients that request <code>default</code> follow this selection.</p>
-    <form id="routing">
-      <label>Model<select id="model" required disabled></select></label>
-      <label id="effort-field" hidden>Reasoning effort<select id="effort"></select></label>
-      <label id="speed-field" hidden><input id="fast" type="checkbox"> Fast mode</label>
-      <div class="actions">
-        <button id="save" disabled>Save model</button>
-        <button id="refresh" type="button" disabled>Refresh models</button>
+    <header>
+      <p class="eyebrow">LOCAL MODEL GATEWAY</p>
+      <h1>Model catalog</h1>
+      <p>Find an exact model ID, copy it, then choose it in your client.</p>
+    </header>
+    <section aria-labelledby="catalog-heading">
+      <div class="section-heading">
+        <div>
+          <h2 id="catalog-heading">Available models</h2>
+          <p id="count">Loading catalog…</p>
+        </div>
+        <button id="refresh" type="button" disabled>Refresh catalog</button>
       </div>
-    </form>
-    <p id="status" role="status">Loading models…</p>
+      <label class="search-label" for="search">Filter by model ID</label>
+      <input id="search" type="search" autocomplete="off" placeholder="Search exact model IDs" disabled>
+      <ul id="models" aria-label="Available model IDs" aria-live="polite"></ul>
+    </section>
+    <p id="status" role="status" aria-live="polite">Loading models…</p>
   </main>
 </body>
 </html>

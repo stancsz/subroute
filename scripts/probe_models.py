@@ -283,7 +283,7 @@ async def run(args):
                 or {"auto", "default"} & set(menu) or any(c["display_name"] != c["model_id"] for c in choices)):
             raise ValueError("Model discovery and selector must expose the same unique provider IDs")
         report = {"started_utc": datetime.now(UTC).isoformat(), "gateway": args.url,
-                  "selector_and_api_count": len(ids), "active": options["state"], "catalog": inventory}
+                  "selector_and_api_count": len(ids), "catalog": inventory}
         probe_journal: list[dict] = []
         if args.verify_unknown_rejected:
             call_id = uuid4().hex

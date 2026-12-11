@@ -9,6 +9,7 @@ import pytest
 from litellm.types.utils import ModelResponseStream
 
 from subroute.plugins.dynamic_router import DynamicRoutingPlugin, RoutingControlPlane
+from subroute.provider_catalog import empty_catalog, write_catalog
 from test_codex_output_contract import responses_server
 from test_codex_proxy_http import _configured_proxy, _request
 
@@ -17,11 +18,15 @@ from test_codex_proxy_http import _configured_proxy, _request
 @pytest.mark.parametrize("stream", [False, True])
 def test_provider_snapshot_survives_every_protocol(tmp_path, protocol, stream):
     snapshot = "gpt-6-luna-Snapshot-27"
-    plane = RoutingControlPlane(Path("config/litellm.yaml"), tmp_path / "active.json")
-    plane.update("gpt-6-luna")
+    state_path = tmp_path / "active.json"
+    catalog = empty_catalog()
+    catalog["openai"] = ["gpt-6-luna"]
+    catalog["openai_current"] = ["gpt-6-luna"]
+    write_catalog(state_path, catalog)
+    plane = RoutingControlPlane(Path("config/litellm.yaml"), state_path)
     original = litellm.acompletion
     path, body = _request(protocol, stream)
-    body["model"] = "default"
+    body["model"] = "gpt-6-luna"
     with responses_server(reported_model=snapshot) as (base, upstream):
         with _configured_proxy(api_base=base, dynamic_routing_plugin=DynamicRoutingPlugin(plane)) as (client, *_):
             with patch.object(litellm, "acompletion", original):

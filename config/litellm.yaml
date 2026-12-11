@@ -1,24 +1,11 @@
 model_list:
-  # Router commands are excluded from model discovery.
-  # `auto` starts with the OpenRouter MiniMax M3.1 Flash route.
-  - model_name: auto
-    model_info:
-      <<: &context_policy
-        max_input_tokens: 256000
-        context_window: 256000
-      selectable: false
-      reasoning_efforts: [low, medium, high, xhigh, max]
-      disable_background_health_check: true
-    litellm_params:
-      model: openrouter/minimax/minimax-m3.1-flash
-      api_key: os.environ/OPENROUTER_API_KEY
-      allowed_openai_params: [reasoning]
-
   # Public IDs are exactly what the provider accepts after LiteLLM's adapter prefix.
   # The subscription inventory adds new IDs using these connections.
   - model_name: gemini-3.8-flash-high
     model_info: &antigravity_info
-      <<: *context_policy
+      <<: &context_policy
+        max_input_tokens: 256000
+        context_window: 256000
       provider: Antigravity
       source_id: gemini-subscription
     litellm_params: &antigravity_connection
@@ -208,17 +195,11 @@ model_list:
     litellm_params: {<<: *ollama_connection, model: "openai/qwen2.5:0.5b"}
 
 router_settings:
-  model_group_alias:
-    default: gpt-6-luna
   enable_pre_call_checks: true
   # Bound every provider attempt so one stalled upstream cannot stall the
   # ordered chain. LiteLLM applies it per attempt, not to the whole chain.
   timeout: 45
-  max_fallbacks: 1
   num_retries: 0
-  # Callers opt into cross-provider failover via auto.
-  fallbacks:
-    - auto: [mimo-v2.6-pro, gpt-6-luna]
   model_group_retry_policy:
     gemini-3.8-flash-high:
       ContentPolicyViolationErrorRetries: 2

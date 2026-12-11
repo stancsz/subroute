@@ -4,13 +4,13 @@
 
 [简体中文](README.zh-CN.md) · [Market position and maturity](docs/market-position.md) · [Optional client tools](clients/README.md)
 
-An earlier Subroute selector showed `gpt-6-luna (catalog-openai/gpt-6-luna)`; a research record using that gateway-made name could not be matched directly to the provider catalog. Subroute gives developers and researchers one local endpoint that selects by exact provider IDs, keeps its model directory deduplicated, and checks what each route returns.
+An earlier Subroute selector showed `gpt-6-luna (catalog-openai/gpt-6-luna)`; a research record using that gateway-made name could not be matched directly to the provider catalog. Subroute gives developers and researchers one local endpoint that accepts caller-selected exact provider IDs, keeps its model directory deduplicated, and checks what each route returns.
 
 ## The problem Subroute solves
 
 A model comparison is only useful when its record identifies the model that ran. Gateway aliases, duplicate listings, and rewritten response names make results hard to compare across clients and rerun later. Configuring subscriptions and API providers separately in every coding client adds another source of drift.
 
-Subroute puts those routes behind one local LiteLLM gateway. It exposes the provider's exact model ID in the selector and `GET /v1/models`, keeps reasoning effort separate from the model name, and preserves the provider-reported response model ID when one is available. Provider discovery and one-request probes help distinguish a listed model from a route that actually answered.
+Subroute puts those routes behind one local LiteLLM gateway. It exposes the provider's exact model IDs in `GET /v1/models` and the local catalog page, keeps reasoning effort separate from the model name, and preserves the provider-reported response model ID when one is available. The caller chooses the model ID for each request. Provider discovery and one-request probes help distinguish a listed model from a route that actually answered.
 
 ## How it works
 
@@ -24,9 +24,9 @@ flowchart TB
 
 - **Exact identity:** select the same ID the provider lists. Do not encode reasoning effort or speed in a generated model name.
 - **One endpoint:** use Chat Completions, Responses, and Anthropic Messages from compatible clients.
-- **A useful directory:** refresh provider inventories, sort and deduplicate IDs, and reject ambiguous ownership.
+- **A useful directory:** refresh provider inventories, sort and deduplicate IDs, and reject ambiguous ownership. Browse and copy IDs at `/control/`.
 - **Evidence for each route:** probe a selected ID and record its status, response ID, and provider error without saving generated answer text.
-- **Visible routing choices:** `default` follows the saved selection; `auto` uses the configured fallback chain. Use an explicit model ID for a controlled comparison.
+- **Caller-selected identity:** send an exact ID from `GET /v1/models` on every request. The reserved `default` and `auto` values are rejected so they cannot silently change the selected route.
 
 ## Run one Spot Advisor model comparison
 
@@ -76,11 +76,11 @@ $models = Invoke-RestMethod http://127.0.0.1:4000/v1/models
 $models.data | Select-Object -ExpandProperty id
 ```
 
-Use the selector at [http://127.0.0.1:4000/control/](http://127.0.0.1:4000/control/). For OpenAI-compatible clients, set the base URL to `http://127.0.0.1:4000/v1`. Anthropic Messages clients use `http://127.0.0.1:4000` as their base URL.
+Open [http://127.0.0.1:4000/control/](http://127.0.0.1:4000/control/) to search the catalog and copy an exact model ID. Refresh the catalog there after changing provider access. Paste the ID into the model field of your client. For OpenAI-compatible clients, set the base URL to `http://127.0.0.1:4000/v1`. Anthropic Messages clients use `http://127.0.0.1:4000` as their base URL.
 
 ## Make a request with a fixed model ID
 
-Choose an ID shown by your freshly refreshed `/v1/models`. For example:
+Choose an ID shown by your freshly refreshed `/v1/models` and include it on every request. For example:
 
 ```powershell
 $body = @{
@@ -92,7 +92,7 @@ $response = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4000/v1/chat/co
 $response.model
 ```
 
-When the provider returns its model ID, the response field reports that ID. A probe of `gpt-6-luna` on 2026-11-30 returned `gpt-6-luna`. Record the selected ID and any `reasoning_effort` separately; use an explicit ID rather than `default` when a study must stay pinned to one model.
+When the provider returns its model ID, the response field reports that ID. A probe of `gpt-6-luna` on 2026-11-30 returned `gpt-6-luna`. Record the requested ID and any `reasoning_effort` separately. Subroute rejects `default` and `auto`; it does not keep a gateway-wide saved model selection.
 
 ## Probe model routes
 
@@ -102,7 +102,7 @@ Run a small request against one model:
 uv run python scripts/probe_models.py --output docs/reports/model-probes.json --model gpt-6-luna
 ```
 
-The script refreshes discovery first and checks that the selector and `/v1/models` contain the same unique IDs. Repeat `--model` to limit a probe to specific models. For MiMo speech recognition and voice-clone checks, provide a short synthetic WAV with `--sample-wav`. The report records requested and returned IDs, HTTP status, a minimal output check, and provider errors. It does not store generated response text.
+The script refreshes discovery first and checks that the catalog page and `/v1/models` contain the same unique IDs. Repeat `--model` to limit a probe to specific models. For MiMo speech recognition and voice-clone checks, provide a short synthetic WAV with `--sample-wav`. The report records requested and returned IDs, HTTP status, a minimal output check, and provider errors. It does not store generated response text.
 
 Install `uv` to run the probe command. To use the optional Antigravity subscription adapter, start its bridge with `docker compose --profile antigravity up -d antigravity`. For a separate local staging database and route state, see [the shared PostgreSQL procedure](docs/operations/shared-postgres.md).
 

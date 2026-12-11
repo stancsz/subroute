@@ -56,16 +56,14 @@ def stub(monkeypatch, events):
 
 
 @pytest.mark.parametrize("model", ["gpt-6-luna"])
-@pytest.mark.parametrize("active_model", ["MiniMax-M3", "qwen2.5-coder:7b"])
-def test_explicit_codex_images_preserve_options(tmp_path, model, active_model):
+def test_explicit_codex_images_preserve_options(tmp_path, model):
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update(active_model)
     plugin = DynamicRoutingPlugin(control)
     data = {"model": model, "prompt": "a circle", "quality": "low", "size": "auto"}
     result = asyncio.run(plugin.async_pre_call_hook({}, None, data, "aimage_generation"))
     assert result["model"] == "gpt-6-luna"
     assert result["image_generation_options"] == {"quality": "low", "size": "auto"}
-    assert control.snapshot().active_model == active_model
+    assert "gpt-6-luna" in {choice.model_id for choice in control.visible_choices()}
 
 
 @pytest.mark.parametrize("options", [{"n": 2}, {"response_format": "url"}, {"style": "vivid"}, {"stream": True}, {"size": "1024x1024"}])
@@ -186,7 +184,6 @@ def test_proxy_images_routes_explicit_codex_model(monkeypatch, tmp_path):
 
     stream, calls = stub(monkeypatch, [image_event(), terminal()])
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update("MiniMax-M3")
     plugin = DynamicRoutingPlugin(control)
     with _configured_proxy(dynamic_routing_plugin=plugin) as (client, *_):
         for path in ("/v1/images/generations", "/images/generations"):

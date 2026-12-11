@@ -33,7 +33,6 @@ THINKING_CASES = [
 @pytest.fixture
 def format_plugin(tmp_path):
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update("MiniMax-M3")
     return DynamicRoutingPlugin(control)
 
 

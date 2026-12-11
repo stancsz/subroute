@@ -38,19 +38,17 @@ def test_cline_image_function_stays_client_owned(tmp_path, protocol, active_mode
         tool = {"name": CLINE_IMAGE_FUNCTION, "input_schema": schema}
         choice = {"type": "tool", "name": CLINE_IMAGE_FUNCTION} if selected else {"type": "auto"}
     prompt = '<user_input mode="act">create a photo</user_input>'
-    data = {"model": "default", "tools": [tool], "tool_choice": choice}
+    data = {"model": active_model, "tools": [tool], "tool_choice": choice}
     data.update({"input": prompt} if protocol == "aresponses" else {"messages": [{"role": "user", "content": prompt}]})
     before = deepcopy(data)
     assert image_request_context(data, protocol) is None
     assert data == before
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update(active_model)
     result = asyncio.run(DynamicRoutingPlugin(control).async_pre_call_hook({}, None, data, protocol))
     assert result["model"] == active_model
     assert result["tools"] == before["tools"]
     assert result["tool_choice"] == before["tool_choice"]
     assert "gateway_image_request" not in result
-    assert control.snapshot().active_model == active_model
 
 
 @pytest.mark.parametrize("explicit", [
@@ -85,8 +83,6 @@ def test_cline_function_call_survives_real_proxy(monkeypatch, tmp_path, protocol
     monkeypatch.setenv("ACTIVE_MODEL", "gpt-6.1-sol")
     monkeypatch.setenv("ADVISOR_MODEL", "codex-luna-advisor")
     control = RoutingControlPlane(config, tmp_path / "routing-state.json")
-    control.update("gpt-6.1-sol")
-    before = control.snapshot()
     original_stream = proxy_fixture.FakeStream
     chunks = [
         {"id": "chatcmpl-cline-fixture", "object": "chat.completion.chunk", "created": 1,
@@ -101,7 +97,7 @@ def test_cline_function_call_survives_real_proxy(monkeypatch, tmp_path, protocol
     monkeypatch.setattr(proxy_fixture, "FakeStream", lambda: original_stream(deepcopy(chunks)))
     path, data = proxy_fixture._request(protocol, stream)
     schema = {"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]}
-    data["model"] = "default"
+    data["model"] = "gpt-6.1-sol"
     prompt = '<user_input mode="act">create a photo</user_input>'
     if protocol == "responses":
         data["input"] = prompt
@@ -116,7 +112,7 @@ def test_cline_function_call_survives_real_proxy(monkeypatch, tmp_path, protocol
     assert CLINE_IMAGE_FUNCTION in response.text
     assert "a fox" in response.text
     assert upstream_models == ["openai/responses/gpt-6.1-sol"]
-    assert control.snapshot() == before
+    assert "gpt-6.1-sol" in {choice.model_id for choice in control.visible_choices()}
     if not stream:
         body = response.json()
         if protocol == "chat":
@@ -159,7 +155,6 @@ def test_explicit_image_tools_and_other_tools_are_preserved(monkeypatch, tmp_pat
 
     calls, _ = native_stub(monkeypatch)
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update("MiniMax-M3")
     path, data = _request(protocol, False)
     data["model"] = "gpt-6-luna"
     hosted = {"type": "image_generation", "quality": "low"}
@@ -187,7 +182,6 @@ def test_dedicated_image_payload_bypasses_minimax_without_semantic_intent(monkey
 
     calls, _ = native_stub(monkeypatch)
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update("MiniMax-M3")
     path, data = _request(protocol, stream)
     data["model"] = "gpt-6-luna"
     data["tools"] = [{"type": "image_generation"}]
@@ -202,7 +196,7 @@ def test_dedicated_image_payload_bypasses_minimax_without_semantic_intent(monkey
     assert "Here is your image." in response.text
     assert len(calls) == 1
     assert calls[0]["tools"] == [{"type": "image_generation"}]
-    assert control.snapshot().active_model == "MiniMax-M3"
+    assert "MiniMax-M3" in {choice.model_id for choice in control.visible_choices()}
 
 
 @pytest.mark.parametrize("protocol", ["chat", "responses", "messages"])
@@ -215,7 +209,6 @@ def test_luna_can_request_other_tools_without_faking_an_image(monkeypatch, tmp_p
         "arguments": '{"subject":"fox"}', "status": "completed",
     }}, terminal()])
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update("MiniMax-M3")
     path, data = _request(protocol, stream)
     if protocol == "responses":
         data["input"] = "Generate an image of a fox after looking up its colors."
@@ -238,8 +231,7 @@ def test_luna_can_request_other_tools_without_faking_an_image(monkeypatch, tmp_p
 
 def test_internal_context_cannot_be_supplied_by_client(tmp_path):
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update("MiniMax-M3")
-    data = {"model": "default", "messages": [{"role": "user", "content": "Hello"}],
+    data = {"model": "MiniMax-M3", "messages": [{"role": "user", "content": "Hello"}],
             "gateway_image_request": {"protocol": "responses"},
             "extra_body": {"gateway_image_request": {"protocol": "responses"}}}
     result = asyncio.run(DynamicRoutingPlugin(control).async_pre_call_hook({}, None, data, "acompletion"))

@@ -33,8 +33,8 @@ def test_compose_isolates_mutable_state_and_pins_gateway_image():
     assert stage_env["HEALTH_CHECK_TIMEOUT_SECONDS"] == "10"
     assert "OPENAI_API_KEY" not in prod_env and "OPENAI_API_KEY" not in stage_env
     assert "GEMINI_API_KEY" not in prod_env and "GEMINI_API_KEY" not in stage_env
-    assert prod_env["ACTIVE_MODEL_STATE_PATH"] == "/app/legacy-config/active_model.json"
-    assert stage_env["ACTIVE_MODEL_STATE_PATH"] == "/app/state/active_model.json"
+    assert prod_env["MODEL_CATALOG_STATE_PATH"] == "/app/legacy-config/active_model.json"
+    assert stage_env["MODEL_CATALOG_STATE_PATH"] == "/app/state/active_model.json"
     assert any(mount.endswith(":/app/legacy-config") for mount in prod["volumes"])
     assert "./src:/app/src:ro" not in prod["volumes"]
     assert "./config:/app/config:ro" not in staging["volumes"]
@@ -131,8 +131,7 @@ def test_standard_channels_use_native_litellm_provider_configuration():
     by_name = {deployment["model_name"]: deployment for deployment in deployments}
 
     assert "openai" not in by_name
-    assert by_name["auto"]["model_info"]["selectable"] is False
-    assert by_name["auto"]["model_info"]["disable_background_health_check"] is True
+    assert not {"default", "auto"} & by_name.keys()
     assert "gemini-api" not in by_name
     assert not any(
         "gpt-5.2-codex" in str(deployment.get("litellm_params", {}).get("model", ""))
@@ -238,10 +237,9 @@ def test_gateway_clients_are_keyless_with_litellm_native_local_mode():
         assert "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true" in environment
     assert "master_key" not in config()["general_settings"]
 
-def test_default_alias_and_opt_in_fallbacks_are_native_litellm_settings():
+def test_public_model_ids_have_no_shared_alias_or_fallback_routes():
     settings = config()["router_settings"]
-    assert settings["model_group_alias"]["default"] == "gpt-6-luna"
-    assert set(settings["model_group_alias"]) == {"default"}
-    assert settings["fallbacks"] == [{"auto": ["mimo-v2.6-pro", "gpt-6-luna"]}]
+    assert not settings.get("model_group_alias")
+    assert not settings.get("fallbacks")
     assert "default_fallbacks" not in settings
     assert settings["num_retries"] == 0
