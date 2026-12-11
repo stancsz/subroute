@@ -14,12 +14,12 @@ from test_codex_proxy_http import _configured_proxy
 
 
 @contextmanager
-def responses_server():
+def responses_server(reported_model="gpt-6-luna"):
     requests = []
     message = {"id": "msg_caps", "type": "message", "status": "completed",
                "role": "assistant", "content": [{"type": "output_text", "text": "CAP_OK", "annotations": []}]}
     completed = {"id": "resp_caps", "object": "response", "created_at": 1,
-                 "model": "gpt-6-luna", "status": "completed", "output": [message],
+                 "model": reported_model, "status": "completed", "output": [message],
                  "usage": {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}}
     events = [
         {"type": "response.created", "response": {**completed, "status": "in_progress", "output": [], "usage": None}},
@@ -62,7 +62,7 @@ def responses_server():
 @pytest.mark.parametrize("stream", [False, True])
 def test_output_limit_reaches_native_responses_wire(protocol, limits, cap, stream):
     original_completion = litellm.acompletion
-    payload = {"model": "codex-luna", "stream": stream}
+    payload = {"model": "gpt-6-luna", "stream": stream}
     if protocol == "responses":
         path = "/v1/responses"
         payload.update(input="Reply briefly", store=False)
@@ -103,7 +103,7 @@ def test_output_limit_reaches_native_responses_wire(protocol, limits, cap, strea
 @pytest.mark.parametrize("protocol", ["chat", "messages", "responses"])
 def test_unrepresentable_output_limit_rejects_before_provider(protocol):
     original_completion = litellm.acompletion
-    payload = {"model": "codex-luna"}
+    payload = {"model": "gpt-6-luna"}
     if protocol == "responses":
         path = "/v1/responses"
         payload.update(input="Reply briefly", max_output_tokens=8)

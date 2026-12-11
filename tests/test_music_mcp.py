@@ -47,7 +47,7 @@ def test_music_tool_ignores_ambient_gateway_keys(monkeypatch, tmp_path):
         def json():
             return {
                 "id": "response-1",
-                "model": "gemini-subscription",
+                "model": "gemini-3.8-flash-high",
                 "choices": [{"message": {"content": "Audio observation."}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
             }

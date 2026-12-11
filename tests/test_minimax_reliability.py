@@ -16,8 +16,8 @@ from subroute.plugins.dynamic_router import DynamicRoutingPlugin
 
 ROOT = Path(__file__).resolve().parents[1]
 FLASH_MODEL = "openrouter/minimax/minimax-m3.1-flash"
+FLASH_MODEL_ID = "minimax/minimax-m3.1-flash"
 DIRECT_FLASH_MODEL = "minimax/MiniMax-M3.1-Flash"
-FLASH_ALIASES = {"auto", "openrouter", "openrouter-flash", "minimax-flash"}
 
 
 @contextmanager
@@ -58,17 +58,15 @@ def _mini_max_wire_fixture():
         thread.join(timeout=2)
 
 
-def test_flash_aliases_keep_reasoning_visible_and_advertise_efforts():
+def test_openrouter_flash_named_model_advertises_reasoning_efforts():
     config = yaml.safe_load((ROOT / "config/litellm.yaml").read_text(encoding="utf-8"))
     models = {entry["model_name"]: entry for entry in config["model_list"]}
-    aliases = config["router_settings"]["model_group_alias"]
-    for alias in FLASH_ALIASES:
-        entry = models[aliases.get(alias, alias)]
-        assert entry["litellm_params"]["model"] == FLASH_MODEL
-        assert entry["litellm_params"]["allowed_openai_params"] == ["reasoning"]
-        assert entry["model_info"]["reasoning_efforts"] == ["low", "medium", "high", "xhigh", "max"]
-    assert models["minimax"]["litellm_params"]["model"] == "minimax/MiniMax-M3"
-    direct = models["minimax-flash-direct"]
+    entry = models[FLASH_MODEL_ID]
+    assert entry["litellm_params"]["model"] == FLASH_MODEL
+    assert entry["litellm_params"]["allowed_openai_params"] == ["reasoning"]
+    assert entry["model_info"]["reasoning_efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    assert models["MiniMax-M3"]["litellm_params"]["model"] == "minimax/MiniMax-M3"
+    direct = models["MiniMax-M3.1-Flash"]
     assert direct["litellm_params"]["model"] == DIRECT_FLASH_MODEL
     assert direct["litellm_params"]["api_key"] == "os.environ/MINIMAX_API_KEY"
     assert "api_base" not in direct["litellm_params"]
@@ -134,7 +132,7 @@ def test_routing_desk_effort_still_overrides_caller_and_keeps_other_fields(plugi
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-6-luna", "minimax/MiniMax-M3", "codex-advisor/gpt-6.1-sol"])
-def test_default_does_not_affect_other_models_or_advisor(plugin, model):
+def test_minimax_override_does_not_affect_other_named_models_or_advisor(plugin, model):
     request = {"model": model, "metadata": {"advisor_sub_call": True}}
     assert asyncio.run(plugin.async_pre_call_deployment_hook(request, "acompletion")) is None
 
@@ -150,23 +148,20 @@ def test_pinned_proxy_emits_native_reasoning_for_flash(protocol, overrides, effo
 
     config = tmp_path / "models.yaml"
     config.write_text(
-        "model_list:\n  - model_name: codex-luna\n"
-        f"    litellm_params: {{model: {FLASH_MODEL}}}\n"
-        "  - model_name: codex-gpt-6.1-sol-advisor\n"
-        "    model_info: {selectable: false, advisor_selectable: true}\n"
-        "    litellm_params: {model: codex-advisor/gpt-6.1-sol}\n",
+        "model_list:\n  - model_name: minimax/minimax-m3.1-flash\n"
+        f"    litellm_params: {{model: {FLASH_MODEL}}}\n",
         encoding="utf-8",
     )
     state = tmp_path / "state.json"
     state.write_text(
-        '{"active_model":"codex-luna","mode":"off",'
+        '{"active_model":"minimax/minimax-m3.1-flash","mode":"off",'
         '"advisor_model":"codex-gpt-6.1-sol-advisor"}', encoding="utf-8"
     )
     from subroute.plugins.dynamic_router import RoutingControlPlane
     plugin = DynamicRoutingPlugin(RoutingControlPlane(config, state))
     with provider_server(False, "reasoning") as (base, calls):
         deployments = [{
-            "model_name": "codex-luna",
+            "model_name": "minimax/minimax-m3.1-flash",
             "litellm_params": {
                 "model": FLASH_MODEL, "api_base": base + "/v1", "api_key": "fixture",
                 "allowed_openai_params": ["reasoning"],
@@ -175,6 +170,7 @@ def test_pinned_proxy_emits_native_reasoning_for_flash(protocol, overrides, effo
         with patch.object(litellm, "use_chat_completions_url_for_anthropic_messages", True), \
                 _configured_proxy(provider_model_list=deployments, dynamic_routing_plugin=plugin) as (client, *_):
             path, payload = _request(protocol, False)
+            payload["model"] = "minimax/minimax-m3.1-flash"
             payload.update(overrides)
             payload["max_tokens"] = 1777
             response = client.post(path, json=payload)
@@ -210,16 +206,13 @@ def test_provider_replay_keeps_assistant_reasoning_and_tool_history(tmp_path):
 
     config = tmp_path / "models.yaml"
     config.write_text(
-        "model_list:\n  - model_name: codex-luna\n"
-        f"    litellm_params: {{model: {FLASH_MODEL}}}\n"
-        "  - model_name: codex-gpt-6.1-sol-advisor\n"
-        "    model_info: {selectable: false, advisor_selectable: true}\n"
-        "    litellm_params: {model: codex-advisor/gpt-6.1-sol}\n",
+        "model_list:\n  - model_name: minimax/minimax-m3.1-flash\n"
+        f"    litellm_params: {{model: {FLASH_MODEL}}}\n",
         encoding="utf-8",
     )
     state = tmp_path / "state.json"
     state.write_text(
-        '{"active_model":"codex-luna","mode":"off",'
+        '{"active_model":"minimax/minimax-m3.1-flash","mode":"off",'
         '"advisor_model":"codex-gpt-6.1-sol-advisor"}', encoding="utf-8"
     )
     plugin = DynamicRoutingPlugin(RoutingControlPlane(config, state))
@@ -230,13 +223,14 @@ def test_provider_replay_keeps_assistant_reasoning_and_tool_history(tmp_path):
         {"role": "tool", "tool_call_id": "call_1", "content": "result"},
     ]
     with provider_server(False, "reasoning") as (base, calls):
-        deployments = [{"model_name": "codex-luna", "litellm_params": {
+        deployments = [{"model_name": "minimax/minimax-m3.1-flash", "litellm_params": {
             "model": FLASH_MODEL, "api_base": base + "/v1", "api_key": "fixture",
             "allowed_openai_params": ["reasoning"],
         }}]
         with patch.object(litellm, "use_chat_completions_url_for_anthropic_messages", True), \
                 _configured_proxy(provider_model_list=deployments, dynamic_routing_plugin=plugin) as (client, *_):
                 path, payload = _request("chat", False)
+                payload["model"] = "minimax/minimax-m3.1-flash"
                 payload["messages"] = history
                 response = client.post(path, json=payload)
     assert response.status_code == 200, response.text[:1000]

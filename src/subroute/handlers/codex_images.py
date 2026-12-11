@@ -19,7 +19,7 @@ from litellm.types.utils import ImageResponse
 
 from subroute.plugins.codex_credentials import CODEX_API_BASE, read_codex_credentials
 
-IMAGE_MODEL = "codex-luna"
+IMAGE_MODEL = "gpt-6-luna"
 IMAGE_TIMEOUT = 180
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 TOOL_OPTIONS = frozenset({
@@ -102,8 +102,8 @@ async def collect_image_response(request: dict) -> dict:
                     break
             if not terminal or terminal.get("status") != "completed" or not items:
                 raise CustomLLMError(502, "Luna finished without completed output")
-            if terminal.get("model") != "gpt-6-luna":
-                raise CustomLLMError(502, "Image response did not confirm the requested Luna model")
+            if not isinstance(terminal.get("model"), str) or not terminal["model"]:
+                raise CustomLLMError(502, "Image response omitted the provider model ID")
             images = [item for item in items.values() if item.get("type") == "image_generation_call"]
             if len(images) > 1:
                 raise CustomLLMError(502, "Luna returned more than the supported single image")

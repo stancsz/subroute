@@ -55,17 +55,15 @@ def stub(monkeypatch, events):
     return stream, calls
 
 
-@pytest.mark.parametrize("model", ["codex-luna"])
-@pytest.mark.parametrize("active_model", ["minimax", "desktop"])
-def test_explicit_codex_images_preserve_options(tmp_path, model, active_model):
-    control = make_control_plane(tmp_path)
-    control.update(active_model)
+@pytest.mark.parametrize("model", ["gpt-6-luna"])
+def test_explicit_codex_images_preserve_options(tmp_path, model):
+    control = make_control_plane(tmp_path, include_codex=True)
     plugin = DynamicRoutingPlugin(control)
     data = {"model": model, "prompt": "a circle", "quality": "low", "size": "auto"}
     result = asyncio.run(plugin.async_pre_call_hook({}, None, data, "aimage_generation"))
-    assert result["model"] == "codex-luna"
+    assert result["model"] == "gpt-6-luna"
     assert result["image_generation_options"] == {"quality": "low", "size": "auto"}
-    assert control.snapshot().active_model == active_model
+    assert "gpt-6-luna" in {choice.model_id for choice in control.visible_choices()}
 
 
 @pytest.mark.parametrize("options", [{"n": 2}, {"response_format": "url"}, {"style": "vivid"}, {"stream": True}, {"size": "1024x1024"}])
@@ -93,12 +91,11 @@ def test_image_in_output_item_survives_empty_terminal_output(monkeypatch):
     assert calls[0]["num_retries"] == 0
 
 
-def test_reject_response_from_different_model(monkeypatch):
+def test_image_preserves_provider_reported_snapshot(monkeypatch):
     completed = terminal()
     completed["response"]["model"] = "another-model"
     stream, calls = stub(monkeypatch, [image_event(), completed])
-    with pytest.raises(CustomLLMError, match="Luna model"):
-        asyncio.run(codex_images.generate_image("circle", {}))
+    assert asyncio.run(codex_images.generate_image("circle", {})).model == "another-model"
     assert stream.closed
 
 
@@ -186,12 +183,11 @@ def test_proxy_images_routes_explicit_codex_model(monkeypatch, tmp_path):
     from test_codex_proxy_http import _configured_proxy
 
     stream, calls = stub(monkeypatch, [image_event(), terminal()])
-    control = make_control_plane(tmp_path)
-    control.update("minimax")
+    control = make_control_plane(tmp_path, include_codex=True)
     plugin = DynamicRoutingPlugin(control)
     with _configured_proxy(dynamic_routing_plugin=plugin) as (client, *_):
         for path in ("/v1/images/generations", "/images/generations"):
-            for model in ("codex-luna",):
+            for model in ("gpt-6-luna",):
                 payload = {"prompt": "a blue circle", "n": 1, "quality": "low",
                            "size": "auto", "response_format": "b64_json"}
                 if model is not None:
@@ -200,7 +196,7 @@ def test_proxy_images_routes_explicit_codex_model(monkeypatch, tmp_path):
                 assert result.status_code == 200, result.text
                 assert result.json()["data"][0]["b64_json"] == PNG
         for invalid in ({"n": 2}, {"size": "1024x1024"}, {"response_format": "url"}):
-            result = client.post("/v1/images/generations", json={"model": "codex-luna", "prompt": "circle", **invalid})
+            result = client.post("/v1/images/generations", json={"model": "gpt-6-luna", "prompt": "circle", **invalid})
             assert result.status_code == 400, result.text
     assert calls[0]["tools"] == [{"type": "image_generation", "quality": "low", "size": "auto"}]
     assert len(calls) == 2

@@ -135,7 +135,7 @@ def _executables(client):
     return executable
 
 
-@pytest.mark.parametrize("provider", ["minimax", "openrouter", "mimo-v2.6-pro", "codex-luna", "gemini-subscription"])
+@pytest.mark.parametrize("provider", ["MiniMax-M3", "minimax/minimax-m3.1-flash", "mimo-v2.6-pro", "gpt-6-luna", "gemini-3.8-flash-high"])
 @pytest.mark.parametrize("client_name", ["claude", "codex"])
 def test_actual_client_thinking_tools_and_answer(formatting_gateway, tmp_path, provider, client_name):
     executable = _executables(client_name)
@@ -167,7 +167,7 @@ def test_actual_client_thinking_tools_and_answer(formatting_gateway, tmp_path, p
               'Do not edit files. Do not use image tools for these text files.')
     # The subscription sidecar serializes whole completions, not token streams.
     # Allow its tool round trips while retaining a bounded overall deadline.
-    cli_timeout = 240 if provider == "gemini-subscription" else 120
+    cli_timeout = 240 if provider == "gemini-3.8-flash-high" else 120
     with WireRecorder(upstream) as recorder:
         if client_name == "claude":
             env.update(ANTHROPIC_BASE_URL=recorder.base_url, ANTHROPIC_API_KEY=token,

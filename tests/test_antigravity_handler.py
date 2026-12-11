@@ -251,7 +251,7 @@ def test_subscription_tool_call_returns_unexecuted_litellm_tool_call(monkeypatch
 
     monkeypatch.setattr(antigravity, "invoke_agy", invoke)
     response = asyncio.run(antigravity.antigravity_handler.acompletion(
-        model="gemini-3.8-flash",
+        model="gemini-3.8-flash-low",
         messages=[{"role": "user", "content": "Use ping with OK."}],
         optional_params={"tools": TOOLS, "tool_choice": {"type": "tool", "name": "ping"}, "reasoning_effort": "low"},
     ))
@@ -546,12 +546,12 @@ def test_bridge_failure_carries_transport_request_id(monkeypatch):
     )
 
     with pytest.raises(antigravity.AntigravityBridgeError) as caught:
-        asyncio.run(antigravity.invoke_agy("gemini-3.8-flash", "hello"))
+        asyncio.run(antigravity.invoke_agy("gemini-3.8-flash-high", "hello"))
 
     assert captured["request_id"]
     assert re.fullmatch(r"[0-9a-f]{32}", captured["request_id"])
     assert captured["payload"] == {
-        "model": "Gemini 3.8 Flash (High)",
+        "model": "gemini-3.8-flash-high",
         "prompt": "hello",
         "json_schema": None,
     }
@@ -574,7 +574,7 @@ def test_filter_error_preserves_only_validated_diagnostics(monkeypatch, usage, c
     monkeypatch.setenv("ANTIGRAVITY_BRIDGE_URL", "http://fixture")
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_type(transport=httpx.MockTransport(respond), **kwargs))
     with pytest.raises(antigravity.AntigravityBridgeError) as caught:
-        asyncio.run(antigravity.invoke_agy("gemini-3.8-flash", "listen"))
+        asyncio.run(antigravity.invoke_agy("gemini-3.8-flash-high", "listen"))
     assert caught.value.status_code == 502
     if expected_usage:
         assert expected_usage in str(caught.value)

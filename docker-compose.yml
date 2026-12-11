@@ -39,8 +39,8 @@ services:
     environment:
       - PYTHONPATH=/app/src
       - HEALTH_CHECK_TIMEOUT_SECONDS=10
-      # Preserve the existing production policy file during migration.
-      - ACTIVE_MODEL_STATE_PATH=/app/legacy-config/active_model.json
+      # Keep the provider catalog cache beside the former model-state path.
+      - MODEL_CATALOG_STATE_PATH=/app/legacy-config/active_model.json
       - DATABASE_URL=postgresql://litellm:litellm-local-db@postgres:5432/litellm
       # Clients are trusted on loopback; upstream credentials stay server-side.
       # LiteLLM's native mode allows an unset public master key and disables its Admin UI.
@@ -82,7 +82,7 @@ services:
     environment:
       - PYTHONPATH=/app/src
       - HEALTH_CHECK_TIMEOUT_SECONDS=10
-      - ACTIVE_MODEL_STATE_PATH=/app/state/active_model.json
+      - MODEL_CATALOG_STATE_PATH=/app/state/active_model.json
       - DATABASE_URL=postgresql://litellm:litellm-local-db@postgres:5432/litellm_staging
       - LITELLM_LOG=INFO
       # Clients are trusted on loopback; upstream credentials stay server-side.

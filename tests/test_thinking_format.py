@@ -65,11 +65,7 @@ def collect_messages(events):
 
 @pytest.mark.parametrize("shape", ["reasoning_content", "thinking_blocks"])
 def test_codex_reasoning_through_messages_client(tmp_path, shape):
-    control = make_control_plane(tmp_path)
-    with control.config_path.open("a", encoding="utf-8") as config:
-        config.write("\n  - model_name: codex-luna\n    litellm_params: {model: codex-subscription/gpt-6-luna}\n")
-    control = RoutingControlPlane(control.config_path, control.state_path)
-    control.update("minimax")
+    control = make_control_plane(tmp_path, include_codex=True)
     plugin = DynamicRoutingPlugin(control)
     chunks = reasoning_chunks()
     expected = "Plan\n\n中文 😀\\n" + "Continue **carefully**."
@@ -285,7 +281,7 @@ def test_malformed_and_coalesced_frames_are_preserved():
 
 REASONING = "Plan\n\n中文 😀\\n"
 ANSWER = "Answer\n\n```js\nconst s = '\\n';\n```"
-TOOL_INPUT = {"q": 1, "model": "minimax", "path": "C:\\new\\test"}
+TOOL_INPUT = {"q": 1, "model": "MiniMax-M3", "path": "C:\\new\\test"}
 
 
 def native_message():
@@ -341,7 +337,7 @@ def provider_server(native, reasoning_field, ollama=False):
                     {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop", "prompt_eval_count": 3, "eval_count": 7},
                 ]
                 for chunk in chunks:
-                    chunk.update(model="qwen3", created_at="2026-10-06T00:00:00Z")
+                    chunk.update(model="qwen3.5:2b", created_at="2026-10-06T00:00:00Z")
                 response = "".join(json.dumps(chunk) + "\n" for chunk in chunks) if streaming else json.dumps({**chunks[-1], "message": {**chunks[0]["message"], "content": ANSWER, "tool_calls": chunks[2]["message"]["tool_calls"]}})
             elif native:
                 response = native_stream() if streaming else json.dumps(native_message())
@@ -378,40 +374,30 @@ def provider_server(native, reasoning_field, ollama=False):
 
 
 @pytest.mark.parametrize("model,native,field", [
-    ("anthropic/claude-sonnet-4-6", True, None),
+    ("anthropic/claude-sonnet-5-5-medium", True, None),
     ("minimax/MiniMax-M3", True, None),
     ("minimax/MiniMax-M3.1-Flash", True, None),
-    ("openrouter/minimax/minimax-m3", False, "reasoning"),
     ("openrouter/minimax/minimax-m3.1-flash", False, "reasoning"),
     ("openai/mimo-v2.6-pro", False, "reasoning_content"),
-    ("openai/local-model", False, "reasoning_content"),
-    ("ollama_chat/qwen3", False, "thinking"),
+    ("openai/qwen2.5-coder:7b", False, "reasoning_content"),
+    ("ollama_chat/qwen3.5:2b", False, "thinking"),
 ])
 @pytest.mark.parametrize("stream", [True, False])
 def test_native_provider_adapters_through_messages_http(tmp_path, model, native, field, stream):
     # Real LiteLLM router, HTTP transports and provider adapters. Only the
     # external provider is replaced with a local deterministic wire fixture.
     config = tmp_path / "providers.yaml"
-    config.write_text(
-        f"model_list:\n  - model_name: codex-luna\n    litellm_params: {{model: {model}}}\n"
-        "  - model_name: codex-gpt-6.1-sol-advisor\n"
-        "    model_info: {selectable: false, advisor_selectable: true}\n"
-        "    litellm_params: {model: codex-advisor/gpt-6.1-sol}\n"
-    )
-    (tmp_path / "state.json").write_text(json.dumps({
-        "active_model": "codex-luna", "mode": "off",
-        "advisor_model": "codex-gpt-6.1-sol-advisor",
-    }))
-    control = RoutingControlPlane(config, tmp_path / "state.json")
-    control.update("codex-luna")
-    plugin = DynamicRoutingPlugin(control)
+    wire_id = model.partition("/")[2]
+    config.write_text(yaml.safe_dump({"model_list": [{"model_name": wire_id, "litellm_params": {"model": model}}]}))
+    plugin = DynamicRoutingPlugin(RoutingControlPlane(config, tmp_path / "state.json"))
     ollama = model.startswith("ollama_chat/")
     with provider_server(native, field, ollama) as (base, calls):
-        models = [{"model_name": "codex-luna", "litellm_params": {"model": model, "api_base": base + ("/v1" if not native and not ollama else ""), "api_key": "fixture-key"}}]
+        models = [{"model_name": wire_id, "litellm_params": {"model": model, "api_base": base + ("/v1" if not native and not ollama else ""), "api_key": "fixture-key"}}]
         settings = yaml.safe_load((Path(__file__).parents[1] / "config/litellm.yaml").read_text(encoding="utf-8"))["litellm_settings"]
         assert settings["use_chat_completions_url_for_anthropic_messages"] is True
         with patch.object(litellm, "use_chat_completions_url_for_anthropic_messages", settings["use_chat_completions_url_for_anthropic_messages"]), _configured_proxy(provider_model_list=models, dynamic_routing_plugin=plugin) as (client, *_):
             path, payload = _request("messages", stream)
+            payload["model"] = wire_id
             response = client.post(path, json=payload)
     assert response.status_code == 200, response.text
     assert len(calls) == 1
@@ -442,22 +428,14 @@ def test_gemini_subscription_messages_preserve_formatting(tmp_path, monkeypatch,
         return json.dumps({"kind": "text", "text": ANSWER}), litellm.Usage(prompt_tokens=3, completion_tokens=7, total_tokens=10)
 
     monkeypatch.setattr(antigravity, "invoke_agy", bridge)
+    model = "gemini-3.8-flash-high"
+    models = [{"model_name": model, "litellm_params": {"model": f"antigravity/{model}"}}]
     config = tmp_path / "providers.yaml"
-    config.write_text(
-        "model_list:\n  - model_name: codex-luna\n    litellm_params: {model: antigravity/gemini-3.8-flash}\n"
-        "  - model_name: codex-gpt-6.1-sol-advisor\n"
-        "    model_info: {selectable: false, advisor_selectable: true}\n"
-        "    litellm_params: {model: codex-advisor/gpt-6.1-sol}\n"
-    )
-    state = tmp_path / "state.json"
-    state.write_text(json.dumps({
-        "active_model": "codex-luna", "mode": "off",
-        "advisor_model": "codex-gpt-6.1-sol-advisor",
-    }))
-    plugin = DynamicRoutingPlugin(RoutingControlPlane(config, state))
-    models = [{"model_name": "codex-luna", "litellm_params": {"model": "antigravity/gemini-3.8-flash"}}]
+    config.write_text(yaml.safe_dump({"model_list": models}))
+    plugin = DynamicRoutingPlugin(RoutingControlPlane(config, tmp_path / "state.json"))
     with _configured_proxy(provider_model_list=models, dynamic_routing_plugin=plugin, additional_custom_providers=[{"provider": "antigravity", "custom_handler": antigravity.antigravity_handler}]) as (client, *_):
         path, payload = _request("messages", stream)
+        payload["model"] = model
         response = client.post(path, json=payload)
     assert response.status_code == 200, response.text
     assert len(calls) == 1

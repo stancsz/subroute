@@ -20,45 +20,6 @@ from referencing.exceptions import Unresolvable
 from subroute.audio import AUDIO_REQUEST_BYTES, MAX_AUDIO_BYTES, MAX_AUDIO_FILES, decode_audio
 
 
-MODELS = {
-    "claude-opus-5-5-low": "Claude Opus 5.5 (Low)",
-    "claude-opus-5-5-medium": "Claude Opus 5.5 (Medium)",
-    "claude-opus-5-5-high": "Claude Opus 5.5 (High)",
-    "claude-sonnet-5-5-low": "Claude Sonnet 5.5 (Low)",
-    "claude-sonnet-5-5-medium": "Claude Sonnet 5.5 (Medium)",
-    "claude-sonnet-5-5-high": "Claude Sonnet 5.5 (High)",
-    # Avoid LiteLLM's Anthropic-name heuristics for this custom provider.
-    "agy-opus-5-5-low": "Claude Opus 5.5 (Low)",
-    "agy-opus-5-5-medium": "Claude Opus 5.5 (Medium)",
-    "agy-opus-5-5-high": "Claude Opus 5.5 (High)",
-    "agy-sonnet-5-5-low": "Claude Sonnet 5.5 (Low)",
-    "agy-sonnet-5-5-medium": "Claude Sonnet 5.5 (Medium)",
-    "agy-sonnet-5-5-high": "Claude Sonnet 5.5 (High)",
-    "gemini-4-hydrogen": "Gemini 4 Hydrogen (High)",
-    "gemini-4-hydrogen-high": "Gemini 4 Hydrogen (High)",
-    "gemini-4-hydrogen-medium": "Gemini 4 Hydrogen (Medium)",
-    "gemini-4-hydrogen-low": "Gemini 4 Hydrogen (Low)",
-    "gemini-4-argon": "Gemini 4 Argon (High)",
-    "gemini-4-argon-high": "Gemini 4 Argon (High)",
-    "gemini-4-argon-medium": "Gemini 4 Argon (Medium)",
-    "gemini-4-argon-low": "Gemini 4 Argon (Low)",
-    "gemini-3.8-flash": "Gemini 3.8 Flash (High)",
-    "gemini-3.8-flash-high": "Gemini 3.8 Flash (High)",
-    "gemini-3.8-flash-med": "Gemini 3.8 Flash (Medium)",
-    "gemini-3.8-flash-medium": "Gemini 3.8 Flash (Medium)",
-    "gemini-3.8-flash-low": "Gemini 3.8 Flash (Low)",
-    "gemini-3.7-flash": "Gemini 3.7 Flash (High)",
-    "gemini-3.7-flash-high": "Gemini 3.7 Flash (High)",
-    "gemini-3.7-flash-medium": "Gemini 3.7 Flash (Medium)",
-    "gemini-3.7-flash-low": "Gemini 3.7 Flash (Low)",
-    "gemini-3.6-flash": "Gemini 3.6 Flash (High)",
-    "gemini-3.6-flash-high": "Gemini 3.6 Flash (High)",
-    "gemini-3.6-flash-medium": "Gemini 3.6 Flash (Medium)",
-    "gemini-3.6-flash-low": "Gemini 3.6 Flash (Low)",
-    "gemini-3.1-pro": "Gemini 3.1 Pro (High)",
-    "gemini-3.1-pro-high": "Gemini 3.1 Pro (High)",
-    "gemini-3.1-pro-low": "Gemini 3.1 Pro (Low)",
-}
 # Keep in sync with sidecars/antigravity/bridge.py. Reject oversized requests
 # before writing a body the sidecar will refuse and reset the HTTP connection.
 BRIDGE_MAX_REQUEST_BYTES = 1_000_000
@@ -92,33 +53,9 @@ class AntigravityRequestTooLargeError(ValueError):
 
 
 def model_with_effort(model: str, effort: str | None) -> str:
-    if effort is None:
-        return model
-    if model.startswith("catalog--"):
-        from subroute.plugins.dynamic_router import control_plane
-        from subroute.provider_catalog import catalog_alias
-        try:
-            slug = bytes.fromhex(model.removeprefix("catalog--")).decode("ascii")
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise ValueError("invalid Antigravity catalog model") from exc
-        for suffix in ("-high", "-medium", "-med", "-low"):
-            if slug.endswith(suffix):
-                slug = slug.removesuffix(suffix)
-                break
-        selected = catalog_alias("gemini", f"{slug}-{effort}")
-        if selected in control_plane.allowed_models:
-            return "catalog--" + selected.partition("/")[2]
-        raise ValueError(f"Unsupported Antigravity reasoning effort {effort!r} for {model}")
-    # The subscription catalog encodes thinking levels in the model variant.
-    base = model
-    for suffix in ("-high", "-medium", "-med", "-low"):
-        if base.endswith(suffix):
-            base = base.removesuffix(suffix)
-            break
-    selected = f"{base}-{effort}"
-    if selected not in MODELS:
-        raise ValueError(f"Unsupported Antigravity reasoning effort {effort!r} for {model}")
-    return selected
+    if effort is not None and not model.endswith(f"-{effort}"):
+        raise ValueError(f"Unsupported reasoning effort {effort!r} for {model!r}; select the provider's exact variant")
+    return model
 
 
 def _content_text(content: Any, attachments: list | None = None) -> str:
@@ -191,20 +128,9 @@ async def invoke_agy(
     json_schema: dict[str, Any] | None = None,
     attachments: list[dict] | None = None,
 ) -> tuple[str, Usage]:
-    target = MODELS.get(model)
-    if model.startswith("catalog--"):
-        from subroute.plugins.dynamic_router import control_plane
-        encoded = model.removeprefix("catalog--")
-        if f"catalog-antigravity/{encoded}" in control_plane.allowed_models:
-            try:
-                target = bytes.fromhex(encoded).decode("ascii")
-            except (ValueError, UnicodeDecodeError):
-                target = None
-    if target is None:
-        raise ValueError(f"Unsupported Antigravity model: {model}")
     bridge_url = os.getenv("ANTIGRAVITY_BRIDGE_URL")
     if bridge_url:
-        payload = {"model": target, "prompt": prompt, "json_schema": json_schema}
+        payload = {"model": model, "prompt": prompt, "json_schema": json_schema}
         if attachments:
             if len(attachments) > MAX_AUDIO_FILES:
                 raise ValueError("audio target supports at most two attachments")
@@ -294,7 +220,7 @@ class AntigravityLLM(CustomLLM):
 
     @staticmethod
     def _request_parts(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, list, dict]:
-        model = str(kwargs.get("model") or (args[0] if args else "gemini-3.8-flash"))
+        model = str(kwargs.get("model") or (args[0] if args else ""))
         messages = kwargs.get("messages") or (args[1] if len(args) > 1 else [])
         optional_params = kwargs.get("optional_params") or {}
         return model, messages, optional_params

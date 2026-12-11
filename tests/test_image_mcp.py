@@ -33,7 +33,7 @@ def test_mcp_image_tool_returns_inline_image_content(monkeypatch):
 
         async def post(self, url, headers, json):
             assert url == "http://127.0.0.1:4000/v1/images/generations"
-            assert json == {"model": "codex-luna", "prompt": "anime portrait", "n": 1,
+            assert json == {"model": "gpt-6-luna", "prompt": "anime portrait", "n": 1,
                             "response_format": "b64_json", "size": "auto"}
             return httpx.Response(200, request=httpx.Request("POST", url),
                                   json={"data": [{"b64_json": base64.b64encode(PNG).decode()}]})

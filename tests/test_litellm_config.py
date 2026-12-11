@@ -18,8 +18,6 @@ def test_context_metadata_describes_each_configured_route():
         name = deployment["model_name"]
         info = deployment["model_info"]
         assert not name.endswith("-advisor") and not name.startswith("experts/")
-        if name.startswith("catalog-"):
-            continue
         speech = name.startswith(("mimo-v2.5-asr", "mimo-v2.5-tts"))
         context = 8000 if speech else 256000
         assert info["max_input_tokens"] == context
@@ -35,8 +33,8 @@ def test_compose_isolates_mutable_state_and_pins_gateway_image():
     assert stage_env["HEALTH_CHECK_TIMEOUT_SECONDS"] == "10"
     assert "OPENAI_API_KEY" not in prod_env and "OPENAI_API_KEY" not in stage_env
     assert "GEMINI_API_KEY" not in prod_env and "GEMINI_API_KEY" not in stage_env
-    assert prod_env["ACTIVE_MODEL_STATE_PATH"] == "/app/legacy-config/active_model.json"
-    assert stage_env["ACTIVE_MODEL_STATE_PATH"] == "/app/state/active_model.json"
+    assert prod_env["MODEL_CATALOG_STATE_PATH"] == "/app/legacy-config/active_model.json"
+    assert stage_env["MODEL_CATALOG_STATE_PATH"] == "/app/state/active_model.json"
     assert any(mount.endswith(":/app/legacy-config") for mount in prod["volumes"])
     assert "./src:/app/src:ro" not in prod["volumes"]
     assert "./config:/app/config:ro" not in staging["volumes"]
@@ -133,8 +131,7 @@ def test_standard_channels_use_native_litellm_provider_configuration():
     by_name = {deployment["model_name"]: deployment for deployment in deployments}
 
     assert "openai" not in by_name
-    assert by_name["auto"]["model_info"]["selectable"] is False
-    assert by_name["auto"]["model_info"]["disable_background_health_check"] is True
+    assert not {"default", "auto"} & by_name.keys()
     assert "gemini-api" not in by_name
     assert not any(
         "gpt-5.2-codex" in str(deployment.get("litellm_params", {}).get("model", ""))
@@ -146,16 +143,29 @@ def test_standard_channels_use_native_litellm_provider_configuration():
         "allowed_openai_params": ["reasoning"],
     }
     assert not any(name.endswith("-guided") for name in by_name)
-    assert by_name["minimax"]["litellm_params"]["model"].startswith("minimax/")
-    assert by_name["minimax-tts"]["litellm_params"] == {
+    assert by_name["MiniMax-M3"]["litellm_params"]["model"].startswith("minimax/")
+    assert by_name["speech-2.6-hd"]["litellm_params"] == {
         "model": "minimax/speech-2.6-hd",
         "api_key": "os.environ/MINIMAX_API_KEY",
     }
     assert by_name["mimo-v2.5-asr"]["litellm_params"]["model"] == "openai/mimo-v2.5-asr"
-    assert by_name["freetoken"]["litellm_params"]["model"].startswith("openai/")
-    assert by_name["desktop"]["litellm_params"] == {
-        "model": "ollama/qwen2.5-coder",
+    assert {
+        name: by_name[name]["litellm_params"]["model"]
+        for name in (
+            "mimo-v2.5-tts",
+            "mimo-v2.5-tts-voiceclone",
+            "mimo-v2.5-tts-voicedesign",
+        )
+    } == {
+        "mimo-v2.5-tts": "xiaomi-chat-completions/mimo-v2.5-tts",
+        "mimo-v2.5-tts-voiceclone": "xiaomi-chat-completions/mimo-v2.5-tts-voiceclone",
+        "mimo-v2.5-tts-voicedesign": "xiaomi-chat-completions/mimo-v2.5-tts-voicedesign",
+    }
+    assert "local-model" not in by_name
+    assert by_name["qwen2.5-coder:7b"]["litellm_params"] == {
+        "model": "openai/qwen2.5-coder:7b",
         "api_base": "os.environ/OLLAMA_API_BASE",
+        "api_key": "ollama",
     }
     assert config()["litellm_settings"]["callbacks"] == [
         "subroute.plugins.dynamic_router.dynamic_routing_plugin",
@@ -167,12 +177,12 @@ def test_subscription_channels_stay_behind_litellm():
     deployments = config()["model_list"]
     by_name = {deployment["model_name"]: deployment for deployment in deployments}
 
-    assert by_name["gemini-subscription"]["litellm_params"]["model"] == (
-        "antigravity/gemini-3.8-flash"
+    assert by_name["gemini-3.8-flash-high"]["litellm_params"]["model"] == (
+        "antigravity/gemini-3.8-flash-high"
     )
-    argon = by_name["gemini-subscription-argon"]
-    assert argon["litellm_params"]["model"] == "antigravity/gemini-4-argon"
-    assert argon["model_info"]["reasoning_efforts"] == ["low", "medium", "high"]
+    argon = by_name["gemini-4-argon-high"]
+    assert argon["litellm_params"]["model"] == "antigravity/gemini-4-argon-high"
+    assert not argon["model_info"].get("reasoning_efforts")
     assert config()["litellm_settings"]["custom_provider_map"] == [
         {
             "provider": "codex-subscription",
@@ -182,20 +192,18 @@ def test_subscription_channels_stay_behind_litellm():
             "provider": "antigravity",
             "custom_handler": "subroute.handlers.antigravity.antigravity_handler",
         },
+        {
+            "provider": "xiaomi-chat-completions",
+            "custom_handler": "subroute.handlers.mimo_tts.xiaomi_chat_completions_handler",
+        },
     ]
-    codex = by_name["codex-subscription"]["litellm_params"]
-    assert codex["model"] == "codex-subscription/gpt-6-sol"
+    codex = by_name["gpt-6-luna"]["litellm_params"]
+    assert codex["model"] == "codex-subscription/gpt-6-luna"
     assert codex["store"] is False
     assert codex["allowed_openai_params"] == ["reasoning_effort"]
     assert codex["extra_headers"]["ChatGPT-Account-ID"] == "refreshed-at-dispatch"
-    for alias in ("codex-gpt-6.1-sol", "codex-astra", "codex-luna"):
-        params = by_name[alias]["litellm_params"]
-        assert params["allowed_openai_params"] == ["reasoning_effort"]
-        assert params["store"] is False
-    assert by_name["codex-gpt-6.1-sol"]["litellm_params"]["model"] == (
-        "codex-subscription/gpt-6.1-sol"
-    )
-    assert by_name["codex-gpt-6.1-sol"]["model_info"]["display_name"] == "OpenAI: GPT-6.1 Sol"
+    assert by_name["gpt-6-luna"]["litellm_params"]["allowed_openai_params"] == ["reasoning_effort"]
+    assert by_name["gpt-6-luna"]["litellm_params"]["store"] is False
     assert "codex-terra" not in by_name
     assert "codex-reserve" not in by_name
     assert not any("gpt-5" in item["litellm_params"]["model"] for item in deployments)
@@ -210,7 +218,7 @@ def test_windows_launchers_force_utf8_and_loopback_defaults():
     assert '127.0.0.1:5433/litellm' in gateway
     assert '$env:UI_USERNAME = "admin"' in gateway
     assert 'sk-gateway-local-dev' not in gateway
-    assert '.venv\\Scripts\\litellm.exe' in gateway
+    assert '.venv\\Scripts\\python.exe' in gateway
     setup = (ROOT / "scripts" / "setup.ps1").read_text(encoding="utf-8")
     assert "Python3.11.14" in setup
     assert "prisma generate --schema" in setup
@@ -229,10 +237,9 @@ def test_gateway_clients_are_keyless_with_litellm_native_local_mode():
         assert "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true" in environment
     assert "master_key" not in config()["general_settings"]
 
-def test_default_alias_and_opt_in_fallbacks_are_native_litellm_settings():
+def test_public_model_ids_have_no_shared_alias_or_fallback_routes():
     settings = config()["router_settings"]
-    assert settings["model_group_alias"]["default"] == "codex-luna"
-    assert settings["model_group_alias"]["openrouter-flash"] == "minimax/minimax-m3.1-flash"
-    assert settings["fallbacks"] == [{"auto": ["mimo-v2.6-pro", "codex-luna"]}]
+    assert not settings.get("model_group_alias")
+    assert not settings.get("fallbacks")
     assert "default_fallbacks" not in settings
     assert settings["num_retries"] == 0

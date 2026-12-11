@@ -32,11 +32,7 @@ THINKING_CASES = [
 
 @pytest.fixture
 def format_plugin(tmp_path):
-    control = make_control_plane(tmp_path)
-    with control.config_path.open("a", encoding="utf-8") as config:
-        config.write("\n  - model_name: codex-luna\n    litellm_params: {model: codex-subscription/gpt-6-luna}\n")
-    control = RoutingControlPlane(control.config_path, control.state_path)
-    control.update("minimax")
+    control = make_control_plane(tmp_path, include_codex=True)
     return DynamicRoutingPlugin(control)
 
 

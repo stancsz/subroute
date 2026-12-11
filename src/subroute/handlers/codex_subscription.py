@@ -11,7 +11,7 @@ from litellm.types.utils import GenericStreamingChunk, ModelResponse, ModelRespo
 
 
 def _target_model(model: str) -> str:
-    return model.rsplit("/", 1)[-1]
+    return model.removeprefix("codex-subscription/")
 
 
 def _request_options(optional_params: dict[str, Any]) -> dict[str, Any]:
@@ -278,7 +278,6 @@ class CodexSubscriptionLLM(CustomLLM):
                     status_code=502,
                     message="Codex provider omitted usage required by the Anthropic Messages bridge",
                 )
-        response.model = _target_model(model)
         return response
 
     async def astreaming(

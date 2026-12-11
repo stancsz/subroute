@@ -1,0 +1,9 @@
+# Provider model IDs
+
+This historical plan predates the caller-selected catalog change. The current gateway requires an explicit catalog ID and rejects `default` and `auto`.
+
+Research results need to distinguish the model requested from the model that answered. The local gateway at revision `7592459` advertised 37 names, including route aliases. Its saved selection was `catalog-openai/gpt-6-luna` with a separate `max` effort.
+
+Expose provider-issued IDs as the public API and selector IDs. Preserve their case and provider-issued suffixes. Internal LiteLLM adapter names may appear only in the private dispatch configuration; never surface them as model IDs or rewrite the provider's returned ID to the caller's alias. A static route and a refreshed entry for the same provider and ID share one deployment. Refuse ambiguous ownership across providers, sort and deduplicate refreshed IDs, and reject generated labels such as `luna-max` or `catalog-openai/...`. Include every exact ID the provider marks visible and API-supported, including Sol and Astra names; probe them and report failures instead of filtering by family name. Keep `default` and `auto` as routing commands. Migrate saved selections to an available exact ID while retaining supported reasoning settings.
+
+Verify the selector, OpenAI and Codex model discovery, direct dispatch, and the model in Chat, Responses and Messages, both buffered and streamed. Use a local provider that returns a different snapshot name from the one requested. Check catalog refresh, restart, duplicate IDs, stale entries, exact-ID admission and old-name rejection. Probe each exact model ID with one small request and store the per-model status, returned ID and provider error without storing generated content. Then compare the two public lists on the updated loopback gateway and verify the saved selection. Use local fixtures for repeat inference and reserve live calls for confirming the deployed path.

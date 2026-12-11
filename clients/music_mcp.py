@@ -26,6 +26,7 @@ from subroute.audio import MAX_AUDIO_BYTES, decode_audio
 # transport overhead. Allow all three LiteLLM attempts to finish and return
 # their terminal status instead of cancelling a permitted retry mid-flight.
 GEMINI_AUDIO_REQUEST_TIMEOUT_SECONDS = 400
+LISTENING_MODEL = "gemini-3.8-flash-high"
 
 
 def tool_result(report: dict, *, error: bool = False) -> CallToolResult:
@@ -33,7 +34,8 @@ def tool_result(report: dict, *, error: bool = False) -> CallToolResult:
                           structured_content=report, is_error=error)
 
 
-def failure(code: str, detail: str, inputs: list[dict], http_status: int | None = None) -> CallToolResult:
+def failure(code: str, detail: str, inputs: list[dict], http_status: int | None = None,
+            *, response_model: str | None = None) -> CallToolResult:
     diagnostic = {"code": code, "message": detail[:600], "http_status": http_status,
                   "automatic_retry": False}
     retry_match = re.search(r"\bLiteLLM Retried: (\d+) times\b", detail) if code == "provider_content_filter" else None
@@ -60,7 +62,7 @@ def failure(code: str, detail: str, inputs: list[dict], http_status: int | None 
         usage = dict(zip(("prompt_tokens", "completion_tokens", "total_tokens"), map(int, match.groups())))
     return tool_result({"schema_version": "gemini-listening-v1",
                         "status": "refused" if code == "provider_content_filter" else "error",
-                        "backend": "gemini-subscription", "inputs": inputs, "error": diagnostic,
+                        "requested_model": LISTENING_MODEL, "backend": response_model, "inputs": inputs, "error": diagnostic,
                         "usage": usage}, error=True)
 
 
@@ -135,7 +137,7 @@ def create_server(root: Path, gateway_url: str) -> MCPServer:
             async with httpx.AsyncClient(timeout=GEMINI_AUDIO_REQUEST_TIMEOUT_SECONDS, follow_redirects=False) as client:
                 response = await client.post(
                     gateway_url.rstrip("/") + "/v1/chat/completions",
-                    json={"model": "gemini-subscription", "messages": [{"role": "user", "content": [
+                    json={"model": LISTENING_MODEL, "messages": [{"role": "user", "content": [
                         {"type": "text", "text": prompt},
                         *[{"type": "input_audio", "input_audio": item} for item, _ in assets],
                     ]}]},
@@ -152,8 +154,10 @@ def create_server(root: Path, gateway_url: str) -> MCPServer:
                 return failure("invalid_response", "gateway returned an unexpected HTTP status", receipts, response.status_code)
             result = response.json()
             choice = result["choices"][0]
-            if result.get("model") != "gemini-subscription":
-                return failure("invalid_response", "gateway routed listening request to an unexpected model", receipts)
+            response_model = result.get("model")
+            if response_model != LISTENING_MODEL:
+                return failure("invalid_response", "gateway returned an unexpected listening model", receipts,
+                               response_model=response_model if isinstance(response_model, str) else None)
             content = choice["message"].get("content")
             if choice.get("finish_reason") != "stop" or not isinstance(content, str) or not content.strip() or not result.get("usage"):
                 return failure("invalid_response", "gateway did not return completed text with provider usage", receipts)
@@ -172,7 +176,7 @@ def create_server(root: Path, gateway_url: str) -> MCPServer:
             retry_count = int(raw_retry_count)
         report = {
             "schema_version": "gemini-listening-v1", "status": "complete",
-            "backend": "gemini-subscription", "response_id": response_id,
+            "requested_model": LISTENING_MODEL, "backend": response_model, "response_id": response_id,
             "inputs": receipts, "observations": content,
             "usage": result["usage"],
             "limitations": ["Listening observations are not calibrated DSP measurements or professional mixing certification.",

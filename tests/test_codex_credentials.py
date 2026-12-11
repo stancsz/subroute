@@ -203,10 +203,10 @@ def test_unknown_codex_models_keep_distinct_upstream_identity_and_do_not_change_
         return await asyncio.gather(*(codex_credential_refresher.async_pre_call_deployment_hook(item, "aresponses") for item in requests))
 
     updated = asyncio.run(prepare())
-    assert updated[0]["model"] == updated[1]["model"]
+    assert [item["model"] for item in updated] == ["new-fixture-a", "new-fixture-b"]
     assert [item["extra_body"] for item in updated] == [
-        {"model": "new-fixture-a", "fixture_option": "new-fixture-a"},
-        {"model": "new-fixture-b", "fixture_option": "new-fixture-b"},
+        {"fixture_option": "new-fixture-a"},
+        {"fixture_option": "new-fixture-b"},
     ]
     assert [item["extra_body"] for item in requests] == [
         {"fixture_option": "new-fixture-a"}, {"fixture_option": "new-fixture-b"},

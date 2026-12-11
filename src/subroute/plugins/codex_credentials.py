@@ -46,8 +46,6 @@ def terminal_receipt(chunk):
 
 
 CODEX_RESPONSES_LITE_HEADER = "x-openai-internal-codex-responses-lite"
-# Internal-only metadata key for the streaming-only Codex Responses backend.
-_CODEX_STREAMING_MODEL = "subroute-codex-responses-stream"
 
 
 def _missing_streaming_metadata(model: str) -> bool:
@@ -123,23 +121,17 @@ class CodexCredentialRefresher(CustomLogger):
             # Retire this remap when LiteLLM supports native custom providers.
             updated["custom_llm_provider"] = "openai"
             if isinstance(updated.get("model"), str):
-                updated["model"] = updated["model"].rsplit("/", 1)[-1]
-                if _missing_streaming_metadata(updated["model"]):
-                    # LiteLLM otherwise fakes a stream for a model missing from
-                    # its cost map, but this backend requires a real stream.
-                    # Scope the metadata to an internal name and restore the
-                    # actual model in the native adapter's outgoing body.
-                    extra_body = updated.get("extra_body")
-                    if extra_body is None or isinstance(extra_body, dict):
-                        if isinstance(extra_body, dict) and "model" in extra_body and extra_body["model"] != updated["model"]:
-                            raise CustomLLMError(400, "extra_body.model conflicts with the selected Codex model")
-                        if not litellm.utils.supports_native_streaming(_CODEX_STREAMING_MODEL, "openai"):
-                            litellm.register_model({f"openai/{_CODEX_STREAMING_MODEL}": {
-                                "litellm_provider": "openai", "mode": "responses",
-                                "supports_native_streaming": True,
-                            }})
-                        updated["extra_body"] = {"model": updated["model"], **(extra_body or {})}
-                        updated["model"] = _CODEX_STREAMING_MODEL
+                model = updated["model"].removeprefix("codex-subscription/").removeprefix("openai/")
+                updated["model"] = model
+                extra_body = updated.get("extra_body")
+                if isinstance(extra_body, dict) and extra_body.get("model", model) != model:
+                    raise CustomLLMError(400, "extra_body.model conflicts with the selected Codex model")
+                if _missing_streaming_metadata(model):
+                    # An inventory model absent from LiteLLM's catalog still uses
+                    # native Responses streaming on this authenticated backend.
+                    litellm.register_model({f"openai/{model}": {
+                        "litellm_provider": "openai", "mode": "responses", "supports_native_streaming": True,
+                    }})
             if additional_tools:
                 headers[CODEX_RESPONSES_LITE_HEADER] = "true"
                 # Required defaults for this protocol mode. Preserve explicit
