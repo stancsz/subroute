@@ -31,6 +31,26 @@ def test_provider_inventory_filters_hidden_models_and_preserves_public_names(mon
     assert asyncio.run(provider_catalog._openai_models()) == ["gpt-6.1-terra"]
 
 
+def test_openai_catalog_uses_current_codex_version_and_lists_visible_astra(monkeypatch):
+    async def fake_get(url, **kwargs):
+        assert url.endswith("?client_version=0.177.1")
+        assert kwargs["headers"]["User-Agent"] == "OpenAI-Codex/0.177.1"
+        return {"models": [{
+            "slug": "gpt-6.3-astra",
+            "visibility": "list",
+            "supported_in_api": True,
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
+        }]}
+
+    monkeypatch.setattr(provider_catalog, "read_codex_credentials", lambda: ("token", "account"))
+    monkeypatch.setattr(provider_catalog, "_get_json", fake_get)
+
+    inventory = asyncio.run(provider_catalog._openai_models())
+
+    assert inventory == ["gpt-6.3-astra"]
+    assert inventory.efforts == {"gpt-6.3-astra": ["low", "high"]}
+
+
 def test_openai_refresh_preserves_visible_provider_family_ids(monkeypatch):
     async def fake_get(url, **kwargs):
         return {"models": [

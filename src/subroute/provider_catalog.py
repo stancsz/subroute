@@ -15,6 +15,7 @@ from subroute.plugins.codex_credentials import read_codex_credentials
 _lock = asyncio.Lock()
 _snapshot: dict[str, Any] | None = None
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,253}\Z")
+CODEX_CATALOG_CLIENT_VERSION = "0.177.1"
 
 
 def catalog_path(state_path: Path) -> Path:
@@ -103,9 +104,9 @@ async def _get_json(url: str, *, timeout: float, headers: dict[str, str] | None 
 async def _openai_models() -> list[str]:
     token, account = read_codex_credentials()
     data = await _get_json(
-        "https://chatgpt.com/backend-api/codex/models?client_version=0.166.0",
+        f"https://chatgpt.com/backend-api/codex/models?client_version={CODEX_CATALOG_CLIENT_VERSION}",
         headers={"Authorization": f"Bearer {token}", "ChatGPT-Account-ID": account,
-                 "User-Agent": "OpenAI-Codex/0.166.0"}, timeout=8.0,
+                 "User-Agent": f"OpenAI-Codex/{CODEX_CATALOG_CLIENT_VERSION}"}, timeout=8.0,
     )
     models = data.get("models")
     if not isinstance(models, list):
