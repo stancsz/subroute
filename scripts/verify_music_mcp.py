@@ -97,8 +97,6 @@ async def run(args):
         report["attempt_ledger"] = []
     def save():
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    async with httpx.AsyncClient(timeout=10) as client:
-        report["policy_before"] = (await client.get(args.gateway_url + "/api/active-model")).json()
     repo = Path(__file__).resolve().parents[1]
     env = {"PYTHONPATH": str(repo / "src")}
     if os.getenv("SUBROUTE_API_KEY"):
@@ -137,15 +135,13 @@ async def run(args):
                 await asyncio.gather(*(call(index, case) for index, case in enumerate(cases)))
     finally:
         async with httpx.AsyncClient(timeout=10) as client:
-            report["policy_after"] = (await client.get(args.gateway_url + "/api/active-model")).json()
             report["readiness"] = (await client.get(args.gateway_url + "/health/readiness")).status_code
-        report["policy_unchanged"] = report["policy_after"] == report["policy_before"]
         rows = report["cases"]
         report["summary"] = summarize(rows)
         report["cases"].sort(key=lambda row: row["index"])
         save()
     print(str(args.output), flush=True)
-    return 1 if report["summary"]["unexpected_outcomes"] or not report["policy_unchanged"] else 0
+    return 1 if report["summary"]["unexpected_outcomes"] else 0
 
 
 if __name__ == "__main__":

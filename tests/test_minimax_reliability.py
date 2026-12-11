@@ -16,8 +16,8 @@ from subroute.plugins.dynamic_router import DynamicRoutingPlugin
 
 ROOT = Path(__file__).resolve().parents[1]
 FLASH_MODEL = "openrouter/minimax/minimax-m3.1-flash"
+FLASH_MODEL_ID = "minimax/minimax-m3.1-flash"
 DIRECT_FLASH_MODEL = "minimax/MiniMax-M3.1-Flash"
-FLASH_ROUTES = {"auto", "minimax/minimax-m3.1-flash"}
 
 
 @contextmanager
@@ -58,15 +58,13 @@ def _mini_max_wire_fixture():
         thread.join(timeout=2)
 
 
-def test_flash_aliases_keep_reasoning_visible_and_advertise_efforts():
+def test_openrouter_flash_named_model_advertises_reasoning_efforts():
     config = yaml.safe_load((ROOT / "config/litellm.yaml").read_text(encoding="utf-8"))
     models = {entry["model_name"]: entry for entry in config["model_list"]}
-    aliases = config["router_settings"]["model_group_alias"]
-    for alias in FLASH_ROUTES:
-        entry = models[aliases.get(alias, alias)]
-        assert entry["litellm_params"]["model"] == FLASH_MODEL
-        assert entry["litellm_params"]["allowed_openai_params"] == ["reasoning"]
-        assert entry["model_info"]["reasoning_efforts"] == ["low", "medium", "high", "xhigh", "max"]
+    entry = models[FLASH_MODEL_ID]
+    assert entry["litellm_params"]["model"] == FLASH_MODEL
+    assert entry["litellm_params"]["allowed_openai_params"] == ["reasoning"]
+    assert entry["model_info"]["reasoning_efforts"] == ["low", "medium", "high", "xhigh", "max"]
     assert models["MiniMax-M3"]["litellm_params"]["model"] == "minimax/MiniMax-M3"
     direct = models["MiniMax-M3.1-Flash"]
     assert direct["litellm_params"]["model"] == DIRECT_FLASH_MODEL
@@ -134,7 +132,7 @@ def test_routing_desk_effort_still_overrides_caller_and_keeps_other_fields(plugi
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-6-luna", "minimax/MiniMax-M3", "codex-advisor/gpt-6.1-sol"])
-def test_default_does_not_affect_other_models_or_advisor(plugin, model):
+def test_minimax_override_does_not_affect_other_named_models_or_advisor(plugin, model):
     request = {"model": model, "metadata": {"advisor_sub_call": True}}
     assert asyncio.run(plugin.async_pre_call_deployment_hook(request, "acompletion")) is None
 

@@ -69,7 +69,7 @@ def test_saved_catalog_preserves_provider_family_ids_and_reasoning_levels(tmp_pa
     }
 
 
-def test_openai_reasoning_efforts_are_taken_from_inventory_and_persisted(monkeypatch, tmp_path):
+def test_openai_reasoning_efforts_and_catalog_persist_without_model_state(monkeypatch, tmp_path):
     from pathlib import Path
     from subroute.plugins.dynamic_router import RoutingControlPlane
     async def fake_get(url, **kwargs):
@@ -78,10 +78,11 @@ def test_openai_reasoning_efforts_are_taken_from_inventory_and_persisted(monkeyp
     monkeypatch.setattr(provider_catalog, "read_codex_credentials", lambda: ("token", "account"))
     monkeypatch.setattr(provider_catalog, "_get_json", fake_get)
     inventory = asyncio.run(provider_catalog._openai_models())
-    plane = RoutingControlPlane(Path("config/litellm.yaml"), tmp_path / "active.json")
+    state_path = tmp_path / "active.json"
+    plane = RoutingControlPlane(Path("config/litellm.yaml"), state_path)
     plane.add_catalog_models("openai", list(inventory), inventory.efforts)
     assert next(c for c in plane.choices if c.model_id == "gpt-new").reasoning_efforts == ("low", "high")
-    plane.update("gpt-new", reasoning_effort="high")
-    restored = RoutingControlPlane(Path("config/litellm.yaml"), tmp_path / "active.json")
-    assert restored.snapshot().reasoning_effort == "high"
+    assert not state_path.exists()
+    assert provider_catalog.catalog_path(state_path).exists()
+    restored = RoutingControlPlane(Path("config/litellm.yaml"), state_path)
     assert next(c for c in restored.choices if c.model_id == "gpt-new").reasoning_efforts == ("low", "high")

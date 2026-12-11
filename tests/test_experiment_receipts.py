@@ -42,7 +42,7 @@ def test_token_count_route_is_authenticated_exact_model_and_labels_estimate(monk
     plane = module.RoutingControlPlane(module.Path("config/litellm.yaml"), tmp_path / "active.json")
     plane.add_catalog_models("openai", ["gpt-6.2-astra"])
     monkeypatch.setattr(module, "control_plane", plane)
-    saved_default = plane.snapshot()
+    visible_models = plane.visible_choices()
     calls = []
     monkeypatch.setattr("litellm.token_counter", lambda **kwargs: calls.append(kwargs) or 27)
     with _configured_proxy() as (client, *_):
@@ -57,7 +57,7 @@ def test_token_count_route_is_authenticated_exact_model_and_labels_estimate(monk
     assert malformed.status_code == 422
     assert len(calls) == 1 and calls[0]["model"] == "gpt-6.2-astra"
     assert calls[0]["messages"] == [{"role": "user", "content": "probe"}]
-    assert plane.snapshot() == saved_default
+    assert plane.visible_choices() == visible_models
 
 
 def test_receipt_readback_is_authenticated_and_loopback_scoped(monkeypatch):

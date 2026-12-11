@@ -33,10 +33,6 @@ def _validated_models(models: Any) -> list[str]:
     return sorted(set(models))
 
 
-class SavedEffortUnavailable(ValueError):
-    """A refresh would hide the user's saved reasoning policy."""
-
-
 class ModelInventory(list[str]):
     def __init__(self, models: list[str], efforts: dict[str, list[str]] | None = None, owners: dict[str, str] | None = None) -> None:
         super().__init__(models)
@@ -193,10 +189,6 @@ async def refresh_catalog() -> dict[str, Any]:
                     from litellm.proxy import proxy_server
                     control_plane.add_catalog_models(key, _validated_models(item["models"]),
                                                      item.get("reasoning_efforts"), router=proxy_server.llm_router)
-                except SavedEffortUnavailable:
-                    item["state"] = "unavailable"
-                    item["models"] = []
-                    item["detail"] = "The saved reasoning effort is no longer offered. Choose Default or another effort, then refresh again."
                 except (OSError, ValueError):
                     item["state"] = "unavailable"
                     item["models"] = []

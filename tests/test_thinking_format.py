@@ -66,7 +66,6 @@ def collect_messages(events):
 @pytest.mark.parametrize("shape", ["reasoning_content", "thinking_blocks"])
 def test_codex_reasoning_through_messages_client(tmp_path, shape):
     control = make_control_plane(tmp_path, include_codex=True)
-    control.update("MiniMax-M3")
     plugin = DynamicRoutingPlugin(control)
     chunks = reasoning_chunks()
     expected = "Plan\n\n中文 😀\\n" + "Continue **carefully**."
@@ -338,7 +337,7 @@ def provider_server(native, reasoning_field, ollama=False):
                     {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop", "prompt_eval_count": 3, "eval_count": 7},
                 ]
                 for chunk in chunks:
-                    chunk.update(model="qwen3", created_at="2026-10-06T00:00:00Z")
+                    chunk.update(model="qwen3.5:2b", created_at="2026-10-06T00:00:00Z")
                 response = "".join(json.dumps(chunk) + "\n" for chunk in chunks) if streaming else json.dumps({**chunks[-1], "message": {**chunks[0]["message"], "content": ANSWER, "tool_calls": chunks[2]["message"]["tool_calls"]}})
             elif native:
                 response = native_stream() if streaming else json.dumps(native_message())
@@ -375,14 +374,13 @@ def provider_server(native, reasoning_field, ollama=False):
 
 
 @pytest.mark.parametrize("model,native,field", [
-    ("anthropic/claude-sonnet-4-6", True, None),
+    ("anthropic/claude-sonnet-5-5-medium", True, None),
     ("minimax/MiniMax-M3", True, None),
     ("minimax/MiniMax-M3.1-Flash", True, None),
-    ("openrouter/minimax/minimax-m3", False, "reasoning"),
     ("openrouter/minimax/minimax-m3.1-flash", False, "reasoning"),
     ("openai/mimo-v2.6-pro", False, "reasoning_content"),
-    ("openai/local-model", False, "reasoning_content"),
-    ("ollama_chat/qwen3", False, "thinking"),
+    ("openai/qwen2.5-coder:7b", False, "reasoning_content"),
+    ("ollama_chat/qwen3.5:2b", False, "thinking"),
 ])
 @pytest.mark.parametrize("stream", [True, False])
 def test_native_provider_adapters_through_messages_http(tmp_path, model, native, field, stream):

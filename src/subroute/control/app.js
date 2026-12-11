@@ -1,9 +1,7 @@
-const form = document.querySelector("#routing");
-const modelSelect = document.querySelector("#model");
-const effortSelect = document.querySelector("#effort");
-const fast = document.querySelector("#fast");
-const save = document.querySelector("#save");
 const refresh = document.querySelector("#refresh");
+const search = document.querySelector("#search");
+const list = document.querySelector("#models");
+const count = document.querySelector("#count");
 const status = document.querySelector("#status");
 let models = [];
 
@@ -14,66 +12,68 @@ async function request(path, options) {
   return result;
 }
 
-function showSettings(state = {}) {
-  const model = models.find(item => item.model_id === modelSelect.value);
-  const efforts = model?.reasoning_efforts || [];
-  effortSelect.replaceChildren(new Option("Default", ""), ...efforts.map(effort => new Option(effort, effort)));
-  effortSelect.value = efforts.includes(state.reasoning_effort) ? state.reasoning_effort : "";
-  document.querySelector("#effort-field").hidden = !efforts.length;
-  document.querySelector("#speed-field").hidden = model?.source_id !== "openai-subscription";
-  fast.checked = state.fast_mode === true;
+function render() {
+  const query = search.value.trim().toLocaleLowerCase();
+  const visible = models.filter(model => model.id.toLocaleLowerCase().includes(query));
+  list.replaceChildren(...visible.map(model => {
+    const row = document.createElement("li");
+    const identity = document.createElement("code");
+    identity.textContent = model.id;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "copy";
+    copy.textContent = "Copy ID";
+    copy.setAttribute("aria-label", `Copy ${model.id}`);
+    copy.addEventListener("click", () => copyId(model.id, copy));
+    row.append(identity, copy);
+    return row;
+  }));
+  count.textContent = query
+    ? `${visible.length} of ${models.length} model IDs`
+    : `${models.length} model IDs`;
+  if (!visible.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty";
+    empty.textContent = models.length ? "No model IDs match this filter." : "No models are listed. Refresh the catalog to try again.";
+    list.append(empty);
+  }
+}
+
+async function copyId(modelId, button) {
+  try {
+    await navigator.clipboard.writeText(modelId);
+    button.textContent = "Copied";
+    status.textContent = `Copied ${modelId}.`;
+  } catch {
+    status.textContent = "Clipboard access is unavailable. Select and copy the model ID from the list.";
+  }
+  window.setTimeout(() => { button.textContent = "Copy ID"; }, 1400);
 }
 
 async function load() {
-  const result = await request("/api/routing-options");
-  models = result.models;
-  const groups = new Map();
-  for (const model of models) {
-    if (!groups.has(model.provider)) {
-      const group = document.createElement("optgroup");
-      group.label = model.provider;
-      groups.set(model.provider, group);
-    }
-    groups.get(model.provider).append(new Option(model.model_id, model.model_id));
-  }
-  modelSelect.replaceChildren(...groups.values());
-  modelSelect.value = result.state.active_model;
-  showSettings(result.state);
+  const result = await request("/v1/models");
+  models = [...new Map((result.data || [])
+    .filter(item => typeof item.id === "string")
+    .map(item => [item.id, item])).values()]
+    .sort((a, b) => a.id.localeCompare(b.id));
+  render();
 }
 
 function setBusy(busy) {
-  for (const control of [modelSelect, effortSelect, fast, save, refresh]) control.disabled = busy;
+  refresh.disabled = busy;
+  search.disabled = busy;
 }
 
-modelSelect.addEventListener("change", () => showSettings());
-form.addEventListener("submit", async event => {
-  event.preventDefault();
-  setBusy(true);
-  status.textContent = "Saving…";
-  try {
-    const state = await request("/api/active-model", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: modelSelect.value, reasoning_effort: effortSelect.value || null, fast_mode: fast.checked }),
-    });
-    showSettings(state);
-    status.textContent = `Saved ${state.active_model}.`;
-  } catch (error) {
-    status.textContent = `Could not save. ${error.message}`;
-  } finally {
-    setBusy(false);
-  }
-});
-
+search.addEventListener("input", render);
 refresh.addEventListener("click", async () => {
   setBusy(true);
-  status.textContent = "Refreshing model catalogs…";
+  status.textContent = "Refreshing provider catalogs…";
   try {
     const result = await request("/api/model-catalog/refresh", { method: "POST" });
     await load();
     status.textContent = Object.entries(result).map(([key, item]) =>
-      `${({openai: "Codex", gemini: "Antigravity", ollama: "Ollama", openrouter: "OpenRouter", minimax: "MiniMax", "xiaomi-tokenplan": "Xiaomi MiMo"})[key] || key}: ${item.state} (${item.models.length}).`
-    ).join(" ");
+      `${key}: ${item.state} (${item.models.length}).`
+    ).join(" ") || "Catalog refreshed.";
   } catch (error) {
     status.textContent = `Could not refresh. ${error.message}`;
   } finally {
@@ -82,8 +82,11 @@ refresh.addEventListener("click", async () => {
 });
 
 load().then(() => {
-  status.textContent = "";
+  status.textContent = "Choose a model ID in your client. Subroute will route that exact ID.";
   setBusy(false);
 }).catch(error => {
+  count.textContent = "Catalog unavailable";
+  list.replaceChildren();
   status.textContent = `Could not load models. ${error.message}`;
+  setBusy(false);
 });

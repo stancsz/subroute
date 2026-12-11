@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -23,7 +22,6 @@ from litellm.proxy.proxy_server import app, user_api_key_auth
 from subroute.model_identity import (ProviderModel, current_model, field, install_model_directory_metadata, preserve_stream_identity,
                                      record_provider_model, restore_provider_model)
 from subroute.ui_control import register_ui_routes
-from pydantic import BaseModel, ValidationError
 
 
 VIRTUAL_ALIASES = frozenset({"default", "auto"})
@@ -31,18 +29,6 @@ DEFAULT_TARGET_MODEL = "gpt-6-luna"
 SUBSCRIPTIONS = {
     "openai": ("openai-subscription", "OpenAI", "codex-subscription"),
     "gemini": ("gemini-subscription", "Antigravity", "antigravity"),
-}
-# Read only when migrating previously saved state.
-LEGACY_SELECTIONS = {
-    "codex-luna": "gpt-6-luna", "codex-reserve": "gpt-6-luna",
-    "codex-gpt-6.1-terra": "gpt-6.1-terra", "minimax": "MiniMax-M3",
-    "minimax-flash-direct": "MiniMax-M3.1-Flash", "minimax-tts": "speech-2.6-hd",
-    "openrouter": "minimax/minimax-m3.1-flash", "openrouter-flash": "minimax/minimax-m3.1-flash",
-    "minimax-flash": "minimax/minimax-m3.1-flash", "freetoken": "local-model", "desktop": "qwen2.5-coder",
-    "gemini-subscription": "gemini-3.8-flash-high", "gemini-subscription-argon": "gemini-4-argon-high",
-    "gemini-subscription-3.7-flash": "gemini-3.7-flash-high", "gemini-subscription-3.6-flash": "gemini-3.6-flash-high",
-    "gemini-subscription-pro": "gemini-3.1-pro-high", "antigravity-claude-opus-5-5": "claude-opus-5-5-medium",
-    "antigravity-claude-sonnet-5-5": "claude-sonnet-5-5-medium",
 }
 FALLBACK_CALL_TYPES = frozenset({
     "completion", "acompletion", "responses", "aresponses",
@@ -79,25 +65,12 @@ def _fallback_eligible(data: dict[str, Any], call_type: str) -> bool:
 
 
 @dataclass(frozen=True)
-class RoutingState:
-    active_model: str | None
-    reasoning_effort: str | None = None
-    fast_mode: bool = False
-
-
-@dataclass(frozen=True)
 class ModelChoice:
     model_id: str
     display_name: str
     reasoning_efforts: tuple[str, ...] = ()
     provider: str = "Other"
     source_id: str = ""
-
-
-class RoutingUpdate(BaseModel):
-    model: str
-    reasoning_effort: str | None = None
-    fast_mode: bool | None = None
 
 
 def _load_choices(deployments: list[dict]) -> tuple[ModelChoice, ...]:
@@ -138,12 +111,11 @@ def _load_choices(deployments: list[dict]) -> tuple[ModelChoice, ...]:
 
 
 def _public_id_allowed(model_id: str) -> bool:
-    return (model_id not in VIRTUAL_ALIASES and model_id not in LEGACY_SELECTIONS and model_id != "luna-max"
-            and not model_id.startswith(("catalog-openai/", "catalog-antigravity/")) and "*" not in model_id)
+    return model_id not in VIRTUAL_ALIASES and model_id != "luna-max" and "*" not in model_id
 
 
 class RoutingControlPlane:
-    """Own a validated in-memory snapshot backed by an atomic JSON file."""
+    """Own validated model choices and a provider catalog cache."""
 
     def __init__(self, config_path: Path, state_path: Path) -> None:
         self.config_path = config_path
@@ -162,30 +134,7 @@ class RoutingControlPlane:
             from subroute.provider_catalog import empty_catalog
             logger.warning("Unable to read subscription inventory")
             self.catalog = empty_catalog()
-        if state_path.is_file():
-            raw = json.loads(state_path.read_text(encoding="utf-8"))
-            model, provider = self._saved_identity(raw)
-            if (provider in SUBSCRIPTIONS and _public_id_allowed(model) and raw["active_model"] not in LEGACY_SELECTIONS
-                    and model not in self.catalog[provider]):
-                from subroute.provider_catalog import _validated_models
-                self.catalog[provider] = _validated_models([*self.catalog[provider], model])
         self._publish_catalog_choices()
-        self._state = self._load_or_create_state()
-
-    @staticmethod
-    def _saved_identity(raw: dict) -> tuple[str, str | None]:
-        old = raw["active_model"]
-        if old.startswith("catalog-openai/"):
-            return old.removeprefix("catalog-openai/"), "openai"
-        if old.startswith("catalog-antigravity/"):
-            return bytes.fromhex(old.removeprefix("catalog-antigravity/")).decode("ascii"), "gemini"
-        if old in LEGACY_SELECTIONS:
-            model = LEGACY_SELECTIONS[old]
-            if old.startswith(("gemini-subscription", "antigravity-claude")) and raw.get("reasoning_effort"):
-                model = model.rsplit("-", 1)[0] + "-" + raw["reasoning_effort"]
-                return model, "gemini"
-            return model, None
-        return old, raw.get("catalog_provider")
 
     def _catalog_choices(self, catalog: dict) -> dict[str, ModelChoice]:
         choices = {choice.model_id: choice for choice in self.static_choices}
@@ -206,14 +155,19 @@ class RoutingControlPlane:
 
     def visible_choices(self) -> tuple[ModelChoice, ...]:
         with self._lock:
+            # The persisted current inventory is the last provider-confirmed
+            # snapshot. Keep a stale snapshot visible after refresh failures,
+            # but never expose configured subscription IDs before a snapshot
+            # exists or after a successful refresh removes them.
             current = {source: set(self.catalog[f"{provider}_current"])
-                       for provider, (source, _, _) in SUBSCRIPTIONS.items() if self.catalog[provider]}
+                       for provider, (source, _, _) in SUBSCRIPTIONS.items()}
             current.update(self.catalog["configured_current"])
             unlisted_modalities = {entry["model_name"] for entry in self.deployments
                                    if (entry.get("model_info") or {}).get("mode") == "audio_speech"}
             return tuple(choice for choice in self.choices
-                         if choice.model_id in unlisted_modalities or choice.source_id not in current or choice.model_id in current[choice.source_id]
-                         or choice.model_id == self._state.active_model)
+                         if choice.model_id in unlisted_modalities
+                         or choice.source_id not in current
+                         or choice.model_id in current[choice.source_id])
 
     def update_configured_inventory(self, source: str, models: list[str], owners: dict[str, str]) -> None:
         from subroute.provider_catalog import write_catalog
@@ -245,7 +199,7 @@ class RoutingControlPlane:
         return result
 
     def add_catalog_models(self, provider: str, models: list[str], efforts: dict[str, list[str]] | None = None, *, router=None) -> None:
-        from subroute.provider_catalog import SavedEffortUnavailable, _validated_efforts, _validated_models, write_catalog
+        from subroute.provider_catalog import _validated_efforts, _validated_models, write_catalog
         if provider not in {"openai", "gemini"}:
             raise ValueError("invalid catalog provider")
         with self._lock:
@@ -254,11 +208,8 @@ class RoutingControlPlane:
             catalog[f"{provider}_current"] = _validated_models(models)
             if provider == "openai" and efforts is not None:
                 validated_efforts = _validated_efforts(efforts, catalog["openai_current"])
-                state = self._state
-                slug = state.active_model
-                if (slug in validated_efforts and state.reasoning_effort is not None
-                        and state.reasoning_effort not in validated_efforts[slug]):
-                    raise SavedEffortUnavailable("saved reasoning effort no longer offered")
+                for model in catalog["openai_current"]:
+                    catalog["openai_efforts"].pop(model, None)
                 catalog["openai_efforts"].update(validated_efforts)
             choices = self._catalog_choices(catalog)
             added = []
@@ -282,121 +233,9 @@ class RoutingControlPlane:
             self.choices = tuple(choices.values())
             self.allowed_models = frozenset(choices)
 
-    def _load_or_create_state(self) -> RoutingState:
-        if not self.state_path.exists():
-            fallback_model = (
-                DEFAULT_TARGET_MODEL
-                if DEFAULT_TARGET_MODEL in self.allowed_models
-                else "minimax/minimax-m3.1-flash"
-                if "minimax/minimax-m3.1-flash" in self.allowed_models
-                else self.choices[0].model_id
-            )
-            initial_model = os.getenv("ACTIVE_MODEL", fallback_model)
-            initial_model, _ = self._saved_identity({"active_model": initial_model})
-            state = RoutingState(active_model=initial_model)
-            self._validate(state)
-            self._write_atomic(state)
-            return state
-        raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-        state = RoutingState(
-            active_model=raw["active_model"],
-            reasoning_effort=raw.get("reasoning_effort"),
-            fast_mode=raw.get("fast_mode", False),
-        )
-        routed_model, _ = self._saved_identity(raw)
-        if routed_model not in self.allowed_models:
-            logger.warning("Saved model %r is unavailable. Select an exact provider ID in /control.", routed_model)
-            fallback = DEFAULT_TARGET_MODEL if DEFAULT_TARGET_MODEL in self.allowed_models else self.choices[0].model_id
-            fallback_choice = next(choice for choice in self.choices if choice.model_id == fallback)
-            effort = state.reasoning_effort if state.reasoning_effort in fallback_choice.reasoning_efforts else None
-            state = replace(state, active_model=fallback, reasoning_effort=effort, fast_mode=False)
-            self._validate(state)
-            if raw != self._saved_state(state):
-                self._write_atomic(state)
-            return state
-        active_choice = next(
-            (choice for choice in self.choices if choice.model_id == routed_model), None
-        )
-        unsupported_effort = (
-            state.reasoning_effort is not None
-            and (active_choice is None or state.reasoning_effort not in active_choice.reasoning_efforts)
-        )
-        state = replace(
-            state,
-            active_model=routed_model,
-            reasoning_effort=None if unsupported_effort else state.reasoning_effort,
-            fast_mode=state.fast_mode and active_choice is not None and active_choice.source_id == "openai-subscription",
-        )
-        self._validate(state)
-        if raw != self._saved_state(state):
-            self._write_atomic(state)
-        return state
-
-    def _saved_state(self, state: RoutingState) -> dict:
-        saved = asdict(state)
-        if all(choice.model_id != state.active_model for choice in self.static_choices):
-            saved["catalog_provider"] = next(provider for provider in SUBSCRIPTIONS if state.active_model in self.catalog[provider])
-        return saved
-
-    def _validate(self, state: RoutingState) -> None:
-        if state.active_model not in self.allowed_models:
-            raise ValueError(f"active model is not selectable: {state.active_model!r}")
-        if not isinstance(state.fast_mode, bool):
-            raise ValueError("fast_mode must be a boolean")
-        active_choice = next(choice for choice in self.choices if choice.model_id == state.active_model)
-        if state.fast_mode and active_choice.source_id != "openai-subscription":
-            raise ValueError("Fast mode requires an OpenAI subscription target")
-        if state.reasoning_effort is not None and state.reasoning_effort not in active_choice.reasoning_efforts:
-            raise ValueError(f"reasoning effort {state.reasoning_effort!r} is not supported by {state.active_model!r}")
-
-    def _write_atomic(self, state: RoutingState) -> None:
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary_name = tempfile.mkstemp(
-            dir=self.state_path.parent,
-            prefix=f".{self.state_path.name}.",
-            suffix=".tmp",
-            text=True,
-        )
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-                json.dump(self._saved_state(state), stream, ensure_ascii=False, indent=2)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary_name, self.state_path)
-        finally:
-            if os.path.exists(temporary_name):
-                os.unlink(temporary_name)
-
-    def snapshot(self) -> RoutingState:
-        with self._lock:
-            return self._state
-
-    def update(self, model: str, **settings: Any) -> RoutingState:
-        with self._lock:
-            candidate = replace(
-                self._state,
-                active_model=model,
-                reasoning_effort=settings.get("reasoning_effort", self._state.reasoning_effort if model == self._state.active_model else None),
-                fast_mode=settings.get("fast_mode", self._state.fast_mode if model == self._state.active_model else False),
-            )
-            self._validate(candidate)
-            self._write_atomic(candidate)
-            self._state = candidate
-            return candidate
-
-    def resolve(self, requested_model: str | None) -> tuple[str | None, RoutingState]:
-        state = self.snapshot()
-        if requested_model == "default" and state.active_model is None:
-            raise HTTPException(409, "Saved model is unavailable. Select a provider model in /control.")
-        return (state.active_model if requested_model == "default" else requested_model), state
-
-
 def _default_control_plane() -> RoutingControlPlane:
     config_path = Path(os.getenv("LITELLM_CONFIG_PATH", ROOT / "config/litellm.yaml"))
-    state_path = Path(
-        os.getenv("ACTIVE_MODEL_STATE_PATH", ROOT / "config/active_model.json")
-    )
+    state_path = Path(os.getenv("MODEL_CATALOG_STATE_PATH", ROOT / "config/active_model.json"))
     return RoutingControlPlane(config_path, state_path)
 
 
@@ -536,9 +375,10 @@ class DynamicRoutingPlugin(CustomLogger):
                       data.get("model"))
         current_model.set(ProviderModel())
         original_requested_model = data.get("model")
-        if (isinstance(original_requested_model, str) and original_requested_model not in VIRTUAL_ALIASES
-                and original_requested_model not in self.control_plane.allowed_models):
-            raise HTTPException(status_code=404, detail="Unknown provider model ID")
+        if not isinstance(original_requested_model, str) or not original_requested_model.strip():
+            raise HTTPException(status_code=400, detail="Provide a model ID from GET /v1/models")
+        if original_requested_model not in {choice.model_id for choice in self.control_plane.visible_choices()}:
+            raise HTTPException(status_code=404, detail="Unknown model ID. See GET /v1/models")
         requested_model = original_requested_model
         # This request snapshot is server-owned, never a client override.
         data.pop("gateway_image_request", None)
@@ -552,12 +392,7 @@ class DynamicRoutingPlugin(CustomLogger):
         # supplied routing.requested_model value.
         metadata[RETURN_RAW_MODEL_NAME_METADATA_KEY] = True
         metadata["routing"] = {"requested_model": original_requested_model}
-        if requested_model == "auto" and not _fallback_eligible(data, call_type):
-            # The global chain is for text-only chat. Preserve media and
-            # specialized endpoint semantics by keeping those requests local
-            # to their explicitly selected provider route.
-            data["disable_fallbacks"] = True
-        resolved_model, state = self.control_plane.resolve(requested_model)
+        resolved_model = requested_model
         extra_model = (data.get("extra_body") or {}).get("model") if isinstance(data.get("extra_body"), dict) else None
         if extra_model is not None and extra_model != resolved_model:
             raise HTTPException(400, detail="extra_body.model conflicts with the selected provider model ID")
@@ -574,7 +409,6 @@ class DynamicRoutingPlugin(CustomLogger):
         if image_context is not None:
             data["disable_fallbacks"] = True
             _, metadata = get_or_create_metadata_bucket(data)
-            state = self.control_plane.snapshot()
             metadata["gateway_reasoning_effort"] = None
             metadata["gateway_target_fast_mode"] = False
             metadata["routing"] = {
@@ -593,7 +427,6 @@ class DynamicRoutingPlugin(CustomLogger):
             except CustomLLMError as exc:
                 raise HTTPException(exc.status_code, detail=str(exc)) from exc
             _, metadata = get_or_create_metadata_bucket(data)
-            state = self.control_plane.snapshot()
             metadata["gateway_reasoning_effort"] = None
             metadata["gateway_target_fast_mode"] = False
             metadata["routing"] = {
@@ -605,24 +438,9 @@ class DynamicRoutingPlugin(CustomLogger):
             return data
         _, metadata = get_or_create_metadata_bucket(data)
 
-        # Capture the override once. Deployment hooks also run for nested
-        # LiteLLM translations, so they must never read mutable policy again.
-        routed = requested_model == "default"
-        metadata["gateway_reasoning_effort"] = state.reasoning_effort if routed else None
-        metadata["gateway_target_fast_mode"] = bool(routed and state.fast_mode)
-        if resolved_model == requested_model:
-            return data
-
-        metadata["routing"] = {
-            "requested_model": original_requested_model,
-            "resolved_model": resolved_model,
-        }
-        data["model"] = resolved_model
-        logger.debug(
-            "resolved model alias requested=%s resolved=%s",
-            requested_model,
-            resolved_model,
-        )
+        # Clear any client-supplied internal routing settings.
+        metadata["gateway_reasoning_effort"] = None
+        metadata["gateway_target_fast_mode"] = False
         return data
 
     async def async_pre_call_deployment_hook(self, kwargs: dict[str, Any], call_type: Any) -> dict | None:
@@ -722,16 +540,10 @@ control_plane = _default_control_plane()
 dynamic_routing_plugin = DynamicRoutingPlugin(control_plane)
 
 
-async def active_model_state(request: Request) -> dict[str, Any]:
-    _require_local_control_request(request)
-    return asdict(control_plane.snapshot())
-
-
 async def routing_options(request: Request) -> dict[str, Any]:
     """Presentation data for local control clients, never the request data path."""
     _require_local_control_request(request)
     return {
-        "state": asdict(control_plane.snapshot()),
         "models": [asdict(choice) for choice in control_plane.visible_choices()],
     }
 
@@ -740,21 +552,6 @@ async def refresh_model_catalog(request: Request) -> dict[str, Any]:
     _require_local_control_request(request)
     from subroute.provider_catalog import refresh_catalog
     return await refresh_catalog()
-
-
-async def update_active_model(request: Request) -> dict[str, Any]:
-    _require_local_control_request(request)
-    content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-    if content_type != "application/json":
-        raise HTTPException(status_code=415, detail="application/json is required")
-    try:
-        update = RoutingUpdate.model_validate(await request.json())
-        settings = update.model_dump(include={"reasoning_effort", "fast_mode"}, exclude_unset=True)
-        return asdict(control_plane.update(update.model, **settings))
-    except (json.JSONDecodeError, ValidationError) as exc:
-        raise HTTPException(status_code=422, detail="invalid routing update") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _responses_count_messages(value: Any) -> list[dict[str, Any]]:
@@ -838,8 +635,6 @@ async def experiment_receipt(request: Request, call_id: str,
 def _register_routes() -> None:
     from litellm.proxy.proxy_server import model_info
     routes = (
-        ("/api/active-model", active_model_state, "GET"),
-        ("/api/active-model", update_active_model, "POST"),
         ("/api/routing-options", routing_options, "GET"),
         ("/api/model-catalog/refresh", refresh_model_catalog, "POST"),
         ("/v1/responses/input_tokens", responses_input_tokens, "POST"),

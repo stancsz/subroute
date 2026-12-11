@@ -38,7 +38,6 @@ def request(audio=None):
 
 def test_mimo_asr_alias_keeps_audio_on_its_litellm_chat_route(tmp_path):
     control = make_control_plane(tmp_path, include_speech_models=True)
-    control.update("MiniMax-M3")
     data = request()
     data["model"] = "mimo-v2.5-asr"
 
@@ -57,7 +56,6 @@ def test_mimo_asr_alias_keeps_audio_on_its_litellm_chat_route(tmp_path):
 )
 def test_explicit_tts_alias_reaches_native_route(tmp_path, model, call_type, payload):
     control = make_control_plane(tmp_path, include_speech_models=True)
-    control.update("MiniMax-M3")
     data = {"model": model, **payload}
 
     result = asyncio.run(DynamicRoutingPlugin(control).async_pre_call_hook({}, None, data, call_type))
